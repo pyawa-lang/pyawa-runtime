@@ -1,0 +1,15 @@
+SPDX-FileCopyrightText: 2026 hyhpdyr
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+Pyawa is dual-licensed under MIT OR Apache-2.0.
+
+The authoritative license texts are:
+- LICENSES/MIT.txt
+- LICENSES/Apache-2.0.txt
+
+Imported or third-party content:
+- Lib/ (CPython 3.14 standard library): PSF-2.0; see LICENSES/PSF-2.0.txt
+- DCO 1.1 text: LicenseRef-DCO-1.1; see LICENSES/LicenseRef-DCO-1.1.txt
+- Other dependencies and notices: THIRD_PARTY_LICENSES.md
+
+This file is a pointer; see the referenced files for the license terms.
