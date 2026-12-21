@@ -81,6 +81,20 @@ pub(crate) fn escape_decode(_instance: &Instance, data: &[u8]) -> String {
     text
 }
 
+/// **`raw_unicode_escape` 的编码**：只把 >U+00FF 的码点转成 `\uXXXX`/`\UXXXXXXXX`；
+/// 反斜杠、换行、NUL 与 Latin-1 字节都**原样输出**（与 `unicode_escape` 不同）。
+pub(crate) fn raw_unicode_escape_encode(text: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(text.len());
+    for code_point in pyawa_core::wtf8::code_points(text).flatten() {
+        match code_point {
+            0x00..=0xFF => out.push(code_point as u8),
+            0x100..=0xFFFF => out.extend_from_slice(format!("\\u{code_point:04x}").as_bytes()),
+            _ => out.extend_from_slice(format!("\\U{code_point:08x}").as_bytes()),
+        }
+    }
+    out
+}
+
 /// **`escape_encode`**：反向（控制字符／反斜杠转义；非 ASCII 按 `\xXX`／`\uXXXX`／`\UXXXXXXXX` ✓）。
 pub(crate) fn escape_encode(_instance: &Instance, text: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(text.len());
@@ -163,7 +177,10 @@ pub(crate) fn raw_unicode_escape_encode_native(
     args: &[NonNull<Header>],
     _kwargs: &[(NonNull<Header>, NonNull<Header>)],
 ) -> Result<NonNull<Header>, ExecError> {
-    escape_encode_native(instance, args)
+    let bytes = wtf8_argument(instance, args, 0, "escape_encode")?;
+    let encoded = raw_unicode_escape_encode(&bytes);
+    let output = instance.new_bytes(&encoded);
+    Ok(pair(instance, output, code_point_count(&bytes)))
 }
 
 pub(crate) fn escape_encode_native(
