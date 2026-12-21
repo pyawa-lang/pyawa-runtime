@@ -1143,15 +1143,16 @@ core 不碰平台 ✓），由组合根（CLI）注册域实现后再供 Python 
 
 - **归属**：**纯计算**（纯 Rust `f64`，不碰平台、不碰能力域）。
 - **能 import**：内建模块；上限榜上 `ModuleNotFoundError: No module named 'math'` 一族的卡点。
-- **已落地面**：**52 个公开名**。口径照参照实测：`floor`／`ceil`／`trunc` **返回 `int`**（不是 `float`）；
-  定义域错 ⇒ `ValueError: math domain error`；`log(x, base)` 两实参；`gcd`／`lcm` 任意多个整数；
-  `isqrt`／`factorial` 只接受非负整数（负数消息照参照）；`isnan`／`isinf`／`isfinite` 按 `f64` 自带方法；
-  常量 `e`／`pi`／`tau`／`inf`／`nan`；`fsum`／`sumprod`／`prod`／`modf`／`isclose`／`nextafter`／
-  `ldexp`／`frexp`／`exp2`／`ulp` 已在面内。
-- **如实未接线面（`CM-6`；缺名＝少接线）**：参照是 **62** 个公开名，本层缺 **10** 个：
-  `acosh`／`asinh`／`atanh`／`comb`／`dist`／`erf`／`fma`／`gamma`／`perm`／`remainder`。**不静默给错值**：
-  超出 `i64` 的整数入参如实拒绝（大整数尚未落地）。**已知偏差**：`tan` 等未做特殊值（`±inf`／`nan`）
-  的逐条对拍，随语料增长补。
+- **已落地面**：参照的 **62 个公开名全部齐**。口径照参照实测：`floor`／`ceil`／`trunc` **返回 `int`**
+  （不是 `float`）；定义域错 ⇒ `ValueError: math domain error`；`log(x, base)` 两实参；`gcd`／`lcm`
+  任意多个整数；`isqrt`／`factorial` 只接受非负整数（负数消息照参照）；`isnan`／`isinf`／`isfinite`
+  按 `f64` 自带方法；常量 `e`／`pi`／`tau`／`inf`／`nan`；`fsum`／`sumprod`／`prod`／`modf`／
+  `isclose`／`nextafter`／`ldexp`／`frexp`／`exp2`／`ulp`／`acosh`／`asinh`／`atanh`／`comb`／
+  `dist`／`erf`／`fma`／`gamma`／`perm`／`remainder` 均在面内；数学参数按 `__float__`、整数参数按
+  `__index__` 转换（Decimal／Fraction／自定义 `__float__`／`__index__`）。
+- **如实未接线面（`CM-6`；禁止伪造）**：无缺名；**已知偏差**：`erf`／`erfc` 用 Abramowitz–Stegun
+  7.1.26 有理逼近（非 libm 逐位），`gamma`／`lgamma` 用 Lanczos 近似；`comb`／`perm` 的乘积迭代
+  上限为 1,000,000（超过报 `OverflowError`）；`fma` 走 `f64::mul_add` 的融合舍入。
 - **验收**：对拍语料 `math_module.py`（＋浮点语料 `libtest_floats_failure.py`／`libtest_floats_identical.py`）。
 
 #### 5.2.27 `_random`（**纯计算** —— 第 722 轮）

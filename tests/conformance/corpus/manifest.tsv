@@ -85,6 +85,7 @@ raw_unicode_escape_decode.py	python	a,b,c,d,e,f	-	-
 bytes_join_iterable.py	python	a,b,c,d	-	-
 math_binary.py	python	a,b,c,d,e,f,g	-	-
 float_hex.py	python	a,b,c,d,e,f,g,h	-	-
+math_remaining.py	python	a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p,q	-	-
 class_with_object.py	python	-	-	-
 rust_modules_import.py	python	-	-	-
 errno_module.py	python	-	-	-

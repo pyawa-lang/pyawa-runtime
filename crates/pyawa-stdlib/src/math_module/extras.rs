@@ -105,7 +105,7 @@ pub(crate) fn erfc_approx(x: f64) -> f64 {
                             + t * (-1.13520398
                                 + t * (1.48851587
                                     + t * (-0.82215223 + t * 0.17087277))))))));
-    let value = t * (-poly).exp();
+    let value = t * poly.exp();
     if x < 0.0 {
         2.0 - value
     } else {
@@ -241,6 +241,16 @@ pub fn build(instance: &Instance) -> NonNull<Header> {
         ("frexp", frexp_native as NativeFn),
         ("ldexp", ldexp_native as NativeFn),
         ("ulp", ulp_native as NativeFn),
+        ("acosh", acosh_native as NativeFn),
+        ("asinh", asinh_native as NativeFn),
+        ("atanh", atanh_native as NativeFn),
+        ("comb", comb_native as NativeFn),
+        ("dist", dist_native as NativeFn),
+        ("erf", erf_native as NativeFn),
+        ("fma", fma_native as NativeFn),
+        ("gamma", gamma_native as NativeFn),
+        ("perm", perm_native as NativeFn),
+        ("remainder", remainder_native as NativeFn),
     ];
     for (name, handler) in natives {
         let native = make_native(instance, name, *handler);
