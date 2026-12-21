@@ -11,9 +11,10 @@
 //! `charmap_build`／`charmap_decode`／`charmap_encode` —— 错误处理的 `strict`／`ignore`／`replace`
 //! 三条都接 ✓。
 //!
-//! **未落地（如实报未实现 ✓，不伪造）**：UTF-7／UTF-16／UTF-32 一族、`unicode_escape`／
-//! `raw_unicode_escape`、`_codecs.encode`／`decode` 的**直接**入口、**自定义**错误处理器
-//! （只认 `strict`／`ignore`／`replace` ✓）。
+//! **未落地（如实报未实现 ✓，不伪造）**：UTF-7／UTF-16／UTF-32 一族、`_codecs.encode`／`decode`
+//! 的**直接**入口、**自定义**错误处理器（内建只认 `strict`／`ignore`／`replace`／`backslashreplace` ✓）。
+//! `raw_unicode_escape` 的编码／解码已接（bytes／str 输入，见 `escape.rs`）；`unicode_escape` 仍走
+//! 旧的公共转义路径，完整错误处理未接。
 //! 名字**必须齐** ✓：`encodings/*.py` 在**类体**里就取 `codecs.utf_16_encode` 一类 ✓
 //! ⇒ 它们必须在模块命名空间里存在（调用时报未实现 ✓ 才是 `CM-6` 的口径 ✓）。
 //!

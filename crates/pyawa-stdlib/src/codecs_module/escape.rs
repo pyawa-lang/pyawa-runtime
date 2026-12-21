@@ -131,13 +131,129 @@ pub(crate) fn unicode_escape_decode_native(
     escape_decode_native(instance, args)
 }
 
+/// **`raw_unicode_escape` 的解码**：只识别 `\uXXXX`／`\UXXXXXXXX`；其他反斜杠对原样保留
+/// （`\n` 不解成换行）。`\u`／`\U` 截断或越界时按 `errors` 处理，缺省 strict。
+pub(crate) fn raw_unicode_escape_decode_bytes(
+    instance: &Instance,
+    data: &[u8],
+    errors: &str,
+) -> Result<Vec<u8>, ExecError> {
+    let mut out = Vec::with_capacity(data.len());
+    let mut index = 0;
+    while index < data.len() {
+        let byte = data[index];
+        if byte != b'\\' {
+            pyawa_core::wtf8::encode_code_point(u32::from(byte), &mut out)
+                .expect("Latin-1 码点可编码");
+            index += 1;
+            continue;
+        }
+        if index + 1 >= data.len() {
+            out.push(b'\\');
+            index += 1;
+            continue;
+        }
+        let kind = data[index + 1];
+        if kind != b'u' && kind != b'U' {
+            pyawa_core::wtf8::encode_code_point(u32::from(b'\\'), &mut out)
+                .expect("ASCII 可编码");
+            pyawa_core::wtf8::encode_code_point(u32::from(data[index + 1]), &mut out)
+                .expect("Latin-1 码点可编码");
+            index += 2;
+            continue;
+        }
+        let width = if kind == b'u' { 4 } else { 8 };
+        let mut digits = 0;
+        while digits < width
+            && index + 2 + digits < data.len()
+            && data[index + 2 + digits].is_ascii_hexdigit()
+        {
+            digits += 1;
+        }
+        let mut decoded = None;
+        if digits == width {
+            if let Ok(raw) = std::str::from_utf8(&data[index + 2..index + 2 + width]) {
+                if let Ok(code_point) = u32::from_str_radix(raw, 16) {
+                    if code_point <= 0x10FFFF {
+                        decoded = Some(code_point);
+                    }
+                }
+            }
+        }
+        if let Some(code_point) = decoded {
+            pyawa_core::wtf8::encode_code_point(code_point, &mut out)
+                .expect("已判 <= U+10FFFF");
+            index += 2 + width;
+            continue;
+        }
+        let end = index + 2 + digits;
+        match errors {
+            "strict" | "surrogatepass" => {
+                let reason = if digits < width {
+                    format!("truncated \\{}{} escape", kind as char, "X".repeat(width))
+                } else {
+                    format!("\\{}xxxxxxxx out of range", kind as char)
+                };
+                let position = if end > index + 1 {
+                    format!("{}-{}", index, end - 1)
+                } else {
+                    format!("{index}")
+                };
+                return Err(instance.raise_builtin_error(
+                    "UnicodeDecodeError",
+                    &format!(
+                        "'rawunicodeescape' codec can't decode bytes in position {position}: {reason}"
+                    ),
+                ));
+            }
+            "ignore" => {
+                index = end;
+            }
+            "replace" => {
+                pyawa_core::wtf8::encode_code_point(0xFFFD, &mut out).expect("U+FFFD 可编码");
+                index = end;
+            }
+            "backslashreplace" => {
+                for byte in &data[index..end] {
+                    out.extend_from_slice(format!("\\x{byte:02x}").as_bytes());
+                }
+                index = end;
+            }
+            other => return Err(custom_handler_error(instance, other, "rawunicodeescape")),
+        }
+    }
+    Ok(out)
+}
+
 pub(crate) fn raw_unicode_escape_decode_native(
     instance: &Instance,
     _bound: Option<NonNull<Header>>,
     args: &[NonNull<Header>],
     _kwargs: &[(NonNull<Header>, NonNull<Header>)],
 ) -> Result<NonNull<Header>, ExecError> {
-    escape_decode_native(instance, args)
+    let Some(value) = args.first().copied() else {
+        return Err(instance.raise_builtin_error(
+            "TypeError",
+            "raw_unicode_escape_decode() takes at least 1 argument (0 given)",
+        ));
+    };
+    let input = if let Some(bytes) = instance.bytes_value(value) {
+        bytes.to_vec()
+    } else if let Some(text) = instance.wtf8_of(value) {
+        instance.encode_with_builtin_codec(text, "utf-8", "strict")?
+    } else {
+        return Err(instance.raise_builtin_error(
+            "TypeError",
+            &format!(
+                "raw_unicode_escape_decode() argument must be bytes-like object or str, not {}",
+                instance.type_name(instance.type_of(value))
+            ),
+        ));
+    };
+    let errors = errors_argument(instance, args, 1);
+    let decoded = raw_unicode_escape_decode_bytes(instance, &input, &errors)?;
+    let value = str_from_wtf8(instance, &decoded);
+    Ok(pair(instance, value, input.len()))
 }
 
 pub(crate) fn escape_decode_native(

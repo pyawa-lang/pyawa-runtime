@@ -1049,9 +1049,10 @@ core 不碰平台 ✓），由组合根（CLI）注册域实现后再供 Python 
 - **已落地面**：注册表 `register`／`lookup`／`register_error`／`lookup_error`（真实现）；
   `ascii_encode`／`ascii_decode`、`latin_1_encode`／`latin_1_decode`、`utf_8_encode`／`utf_8_decode`、
   `charmap_build`／`charmap_decode`／`charmap_encode`、`encode`／`decode` 入口；`errors` 的
-  `strict`／`ignore`／`replace` 三条都接 ✓。
-- **如实未接线面（`CM-6`；禁止伪造）**：UTF-7／UTF-16／UTF-32 一族、`unicode_escape`／
-  `raw_unicode_escape`、带自定义错误处理器的路径 ⇒ 调用即 `NotImplementedError`（只认内建三条）；
+  `strict`／`ignore`／`replace` 三条都接 ✓；`raw_unicode_escape` 编码／解码（bytes／str 输入，
+  `strict`／`ignore`／`replace`／`backslashreplace`）。
+- **如实未接线面（`CM-6`；禁止伪造）**：UTF-7／UTF-16／UTF-32 一族、`unicode_escape` 的完整错误处理、
+  带自定义错误处理器的路径 ⇒ 调用即 `NotImplementedError`（只认内建处理器）；
   名字**必须齐**（`encodings/*` 在类体里就取 `codecs.utf_16_encode` 一类）——缺名/未接线按 `CM-6` 报，
   不给假结果。
 - **验收**：对拍语料 `lib_codecs_basic.py`＋`lib3_encodings_*.py`（124 个 encodings 模块的导入链）；
