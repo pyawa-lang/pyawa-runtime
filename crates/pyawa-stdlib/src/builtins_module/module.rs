@@ -140,6 +140,13 @@ pub fn build(instance: &Instance) -> NonNull<Header> {
             instance.dict_set(namespace, entry.name, ty.cast());
         }
     }
+    // **历史异常别名**（CPython 3.14 仍保留）：`EnvironmentError is OSError`、`IOError is OSError`。
+    // 它们不在 `TS-41` 的类型表里（不是独立类型），只是内建名字空间里的同一个类型对象。
+    if let Some(os_error) = instance.type_named("OSError") {
+        for alias in ["EnvironmentError", "IOError"] {
+            instance.dict_set(namespace, alias, os_error.cast());
+        }
+    }
     // **`classmethod`**（第 158 轮）：与 `slice`／`object` 同一手法 ✓（类型在引导期已登记 ✓）。
     // **先 `retain` 再交给字典** ✓（第 274 轮真 bug ✗）：`dict_set` 走的是"**接管**一份引用"的规矩 ✓
     // ⇒ 直接传 `type_named` 的**借用**视图 ✗ ⇒ 字典以为自己持有、注册表也以为 ✓ ⇒ 双双释放 ✗
