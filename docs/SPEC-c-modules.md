@@ -224,6 +224,8 @@ SPDX-License-Identifier: MIT OR Apache-2.0
     `int(z)` ⇒ `TypeError: int() argument must be a string, a bytes-like object or a real number,
     not 'complex'`；`float(z)` ⇒ `TypeError: float() argument must be a string or a real number,
     not 'complex'`（均照参照）
+  - **历史异常别名**（CPython 3.14）：`EnvironmentError is OSError`、`IOError is OSError`；
+    两个名字都在内建名字空间、指向同一个 `OSError` 类型对象（`TS-41` 类型表不新增条目）
 - **未落地、且不是"忘了"**：
   - **`print` 与任何需要输出通道的内建**：九域里**没有"输出"域**，
     `DESIGN.md` §9 第 20 条的先例是"由 `pa_create`（`pyawa-abi`）创建实例时注入"。**口径未裁**（见下）
