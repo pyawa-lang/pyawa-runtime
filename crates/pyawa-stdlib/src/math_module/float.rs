@@ -230,6 +230,22 @@ pub(crate) fn real_argument(instance: &Instance, value: NonNull<Header>) -> Resu
     if let Some(integer) = instance.int_of(value).and_then(|value| value.to_i64()) {
         return Ok(integer as f64);
     }
+    // Decimal／Fraction／FloatLike 一类：按 CPython 的 `__float__` 协议转换。
+    if let Ok(Some(method)) = instance.attribute_optional_of(value, "__float__") {
+        let outcome = pyawa_core::executor::call::call_value(instance, method, &[], &[]);
+        instance.release(method);
+        let result = outcome?;
+        let number = instance.float_value(result);
+        let kind = instance.type_name(instance.type_of(result));
+        instance.release(result);
+        if let Some(number) = number {
+            return Ok(number);
+        }
+        return Err(instance.raise_builtin_error(
+            "TypeError",
+            &format!("__float__ returned non-float (type {kind})"),
+        ));
+    }
     let name = instance.type_name(instance.type_of(value));
     Err(instance.raise_builtin_error(
         "TypeError",
@@ -264,15 +280,32 @@ pub(crate) fn int_argument(instance: &Instance, args: &[NonNull<Header>], name: 
 pub(crate) fn big_int_argument(
     instance: &Instance,
     value: NonNull<Header>,
-    name: &str,
+    _name: &str,
 ) -> Result<pyawa_core::bigint::BigInt, ExecError> {
-    instance.int_of(value).map(|value| value.to_bigint()).ok_or_else(|| {
-        let kind = instance.type_name(instance.type_of(value)).to_owned();
-        instance.raise_builtin_error(
+    if let Some(integer) = instance.int_of(value) {
+        return Ok(integer.to_bigint());
+    }
+    // `__index__` 协议（IntSubclass／MyIndexable 等）：结果可为任意精度整数。
+    if let Ok(Some(method)) = instance.attribute_optional_of(value, "__index__") {
+        let outcome = pyawa_core::executor::call::call_value(instance, method, &[], &[]);
+        instance.release(method);
+        let result = outcome?;
+        let integer = instance.int_of(result);
+        let kind = instance.type_name(instance.type_of(result));
+        instance.release(result);
+        if let Some(integer) = integer {
+            return Ok(integer.to_bigint());
+        }
+        return Err(instance.raise_builtin_error(
             "TypeError",
-            &format!("{name}() argument must be an integer, not {kind}"),
-        )
-    })
+            &format!("__index__ returned non-int (type {kind})"),
+        ));
+    }
+    let kind = instance.type_name(instance.type_of(value)).to_owned();
+    Err(instance.raise_builtin_error(
+        "TypeError",
+        &format!("'{kind}' object cannot be interpreted as an integer"),
+    ))
 }
 
 /// 两个 `BigInt` 的最大公约数 ✓（非负 ✓）。

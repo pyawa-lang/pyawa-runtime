@@ -25,5 +25,8 @@ pub(crate) use float::*;
 pub use float::{NAME, DOC};
 mod exponent;
 pub(crate) use exponent::*;
+mod remaining;
+pub(crate) use remaining::*;
 mod extras;
+pub(crate) use extras::erfc_approx;
 pub use extras::{build};
