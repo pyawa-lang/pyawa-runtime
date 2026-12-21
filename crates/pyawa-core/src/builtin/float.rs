@@ -38,6 +38,7 @@ pub unsafe fn float_getattr(
         "is_integer" => float_is_integer_native,
         "as_integer_ratio" => float_as_integer_ratio_native,
         "conjugate" => float_conjugate_native,
+        "hex" => float_hex_native,
         _ => return None,
     };
     let owner = unsafe { NonNull::new_unchecked(ptr) };
@@ -70,6 +71,69 @@ pub(crate) fn float_conjugate_native(
         return Err(instance.raise_builtin_error("TypeError", "conjugate() 缺少 self"));
     };
     Ok(instance.retain(value))
+}
+
+/// `float.hex` 的类型级描述符（`float.hex(1.5)` 与 `toHex = float.hex`）。
+pub(crate) fn float_hex_descriptor(
+    instance: &Instance,
+    _bound: Option<NonNull<Header>>,
+    args: &[NonNull<Header>],
+    kwargs: &[(NonNull<Header>, NonNull<Header>)],
+) -> Result<NonNull<Header>, crate::ExecError> {
+    let Some(owner) = args.first().copied() else {
+        return Err(instance.raise_builtin_error(
+            "TypeError",
+            "descriptor 'hex' of 'float' object needs an argument",
+        ));
+    };
+    float_hex_native(instance, Some(owner), &args[1..], kwargs)
+}
+
+/// `float.hex()`：按参照的 `0x1.<13 hex digits>p<exp>` 形状输出；次正规给 `0x0.…p-1022`。
+pub(crate) fn float_hex_native(
+    instance: &Instance,
+    bound: Option<NonNull<Header>>,
+    args: &[NonNull<Header>],
+    kwargs: &[(NonNull<Header>, NonNull<Header>)],
+) -> Result<NonNull<Header>, crate::ExecError> {
+    if !kwargs.is_empty() {
+        return Err(instance.raise_builtin_error(
+            "TypeError",
+            "float.hex() takes no keyword arguments",
+        ));
+    }
+    if !args.is_empty() {
+        return Err(instance.raise_builtin_error(
+            "TypeError",
+            &format!("float.hex() takes no arguments ({} given)", args.len()),
+        ));
+    }
+    let Some(owner) = bound else {
+        return Err(instance.raise_builtin_error("TypeError", "float.hex() 缺少 self"));
+    };
+    let Some(value) = instance.float_value(owner) else {
+        return Err(instance.raise_builtin_error("TypeError", "float.hex() 只接浮点"));
+    };
+    let text = if value.is_nan() {
+        "nan".to_owned()
+    } else if value.is_infinite() {
+        if value.is_sign_negative() { "-inf".to_owned() } else { "inf".to_owned() }
+    } else {
+        let sign = if value.is_sign_negative() { "-" } else { "" };
+        if value == 0.0 {
+            format!("{sign}0x0.0p+0")
+        } else {
+            let bits = value.to_bits();
+            let exp_field = ((bits >> 52) & 0x7ff) as i32;
+            let fraction = bits & 0x000f_ffff_ffff_ffff;
+            if exp_field == 0 {
+                format!("{sign}0x0.{fraction:013x}p-1022")
+            } else {
+                format!("{sign}0x1.{fraction:013x}p{:+}", exp_field - 1023)
+            }
+        }
+    };
+    Ok(instance.new_str(&text))
 }
 
 /// `float.is_integer()` ✓（第 352 轮）：有限且小数部分为 0 ⇒ `True` ✓（`inf`／`nan` ⇒ `False` ✓）。
