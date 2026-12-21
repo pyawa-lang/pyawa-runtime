@@ -1,6 +1,27 @@
 // SPDX-FileCopyrightText: 2026 hyhpdyr
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use super::*;
+
+/// 目标帧是否在**当前执行链**上（轻量帧不维护 `FRAME_STACK`，必须沿 `current_frame` 的
+/// `f_back` 链查；两者都是借用指针，帧在执行链上存活）。
+fn is_executing(instance: &Instance, target: NonNull<Header>) -> bool {
+    let mut cursor = instance.current_frame();
+    let mut hops = 0usize;
+    while let Some(frame) = cursor {
+        if frame == target {
+            return true;
+        }
+        // SAFETY: `cursor` 来自当前执行链，链上的帧存活。
+        let current = unsafe { &*frame.as_ptr().cast::<Frame>() };
+        cursor = current.f_back();
+        hops += 1;
+        if hops > 1_000_000 {
+            break;
+        }
+    }
+    false
+}
+
 /// **帧的属性面**（第 230 轮：`f_locals` ✓；task-26 补 `f_code`／`f_globals`／`f_lineno` ✓）。
 ///
 /// 为什么要后三个：`traceback` 的失败格式化（`unittest` 的 FAIL／ERROR 输出）与
@@ -38,10 +59,14 @@ pub(crate) unsafe fn frame_clear_native(
     }
     // **执行中**（在调用栈上）⇒ 拒绝 ✓。`FRAME_STACK` 记的是"正在跑"的帧 ✓。
     let pointer = this.as_ptr() as usize;
+    // 轻量帧（`FrameChainGuard::light`）不进入 `FRAME_STACK` ⇒ 只查侧车栈会漏掉正在执行的
+    // 帧（`traceback.clear_frames` 在 `with` 的 `__exit__` 里清到调用者帧时直接
+    // `StackUnderflow`）⇒ 再沿 `current_frame` 的 `f_back` 链查一遍。
     let executing = crate::builtin_objects::FRAME_STACK
         .lock()
         .map(|stack| stack.contains(&pointer))
-        .unwrap_or(false);
+        .unwrap_or(false)
+        || is_executing(instance, this);
     if executing {
         return Err(instance.raise_builtin_error("RuntimeError", "cannot clear an executing frame"));
     }
