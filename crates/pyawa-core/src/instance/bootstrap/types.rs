@@ -298,6 +298,12 @@ impl Instance {
                 "fromhex",
                 crate::builtin::float::float_fromhex_native as crate::NativeFn,
             ),
+            // **`float.hex` 描述符**：`test_float` 导入期 `toHex = float.hex`。
+            (
+                self.hot_type(HotId::Float).expect("float 已登记"),
+                "hex",
+                crate::builtin::float::float_hex_descriptor as crate::NativeFn,
+            ),
             // **`list.append` 的类型级描述符**（task-23 ✓）：`multiprocessing/reduction.py:219` 的
             // `register(type(list.append), …)` 是**导入期**取用 ✓（描述符语义：接收者＝第一个实参 ✓）。
             (
