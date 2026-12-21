@@ -12,6 +12,8 @@ use crate::instance::Instance;
 
 mod methods;
 pub(crate) use methods::*;
+mod join;
+pub(crate) use join::*;
 pub use methods::{bytes_fromhex_native, bytes_maketrans_native};
 mod formatting;
 pub(crate) use formatting::*;

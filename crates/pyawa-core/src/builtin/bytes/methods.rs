@@ -492,38 +492,6 @@ pub(crate) fn bytes_split_native(
     parts.push(instance.new_bytes(&value[start..]));
     Ok(instance.new_list(parts))
 }
-/// `bytes.join(iterable)`：把一串 `bytes` 用自己接起来。
-pub(crate) fn bytes_join_native(
-    instance: &Instance,
-    bound: Option<NonNull<Header>>,
-    args: &[NonNull<Header>],
-    _kwargs: &[(NonNull<Header>, NonNull<Header>)],
-) -> Result<NonNull<Header>, crate::ExecError> {
-    let separator = bytes_receiver(instance, bound)?;
-    let Some(iterable) = args.first() else {
-        return Err(crate::ExecError::Unsupported {
-            opcode: 0,
-            what: "bytes.join 少给了实参",
-        });
-    };
-    let items = instance.collect_iterable(*iterable)?;
-    let mut out: Vec<u8> = Vec::new();
-    for (index, item) in items.iter().enumerate() {
-        if index > 0 {
-            out.extend_from_slice(&separator);
-        }
-        let Some(value) = instance.bytes_value(*item) else {
-            let name = instance.type_name(instance.type_of(*item));
-            // 实测：`b','.join([1])` ⇒ `sequence item 0: expected a bytes-like object, int found`
-            return Err(instance.raise_builtin_error(
-                "TypeError",
-                &format!("sequence item {index}: expected a bytes-like object, {name} found"),
-            ));
-        };
-        out.extend_from_slice(value);
-    }
-    Ok(instance.new_bytes(&out))
-}
 /// `bytes.rfind(sub)`：**最后一个**位置，找不到 `-1`。
 /// `bytes.partition(sep)`／`bytes.rpartition(sep)`（round 109）：返回 `(head, sep, tail)` 三元组 ✓
 /// —— `Lib/tarfile.py` 的 `nts()` 就用 `bytes.partition`（先前 `AttributeError: 'bytes' object has
