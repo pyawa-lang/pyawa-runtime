@@ -79,6 +79,7 @@ super_self_cell.py	python	x	-	-
 enumerate_keywords.py	python	-	-	-
 attr_instance_shadow.py	python	-	-	-
 file_object_name.py	python	-	-	-
+raw_unicode_escape_encode.py	python	a,b,c,d	-	-
 class_with_object.py	python	-	-	-
 rust_modules_import.py	python	-	-	-
 errno_module.py	python	-	-	-
