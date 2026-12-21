@@ -14,6 +14,7 @@ pub(crate) mod deque;
 pub(crate) mod list;
 pub(crate) mod namespace;
 pub(crate) mod object;
+pub(crate) mod object_exception;
 pub mod context;
 pub(crate) mod generator;
 pub(crate) mod set;

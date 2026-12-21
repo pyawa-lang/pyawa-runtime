@@ -212,6 +212,11 @@ pub fn object_reduce_ex_native(
     };
     // SAFETY: object 由调用方保证存活。
     let ty = unsafe { object.as_ref() }.ty();
+    if let Some(result) =
+        crate::builtin::object_exception::exception_reduce(instance, object, ty)
+    {
+        return Ok(result);
+    }
     // **类型自己覆写的 `__reduce__` 优先**（round 111）：参照的 `object.__reduce_ex__` 先看
     // `type(obj).__reduce__` 是不是 object 那份，是覆写就**直接调它** ✓。本层的迭代器把
     // `__reduce__` 挂在 **getattr 槽**（`iterator_getattr`）上 ⇒ 这里要能取到它 ✓
