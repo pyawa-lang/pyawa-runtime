@@ -153,7 +153,7 @@ pub(crate) fn format_value_with_spec(
             crate::frame::TextProtocol::Format,
         ));
     }
-    let outcome = match crate::executor::attribute_lookup(instance, value, "__format__") {
+    let outcome = match crate::executor::attribute::attribute_lookup_special(instance, value, "__format__") {
         Ok(crate::executor::Attribute::Method { function, this }) => {
             let args = vec![instance.new_str(spec_text)];
             crate::executor::call_callable(instance, function, Some(this), args, Vec::new(), opcode)
@@ -186,14 +186,32 @@ pub fn call_format_dunder(
     value: NonNull<Header>,
     spec: &str,
 ) -> Result<Option<NonNull<Header>>, ExecError> {
-    let Ok(Some(method)) = instance.attribute_optional_of(value, "__format__") else {
-        return Ok(None);
+    // `__format__` 是特殊方法：**按 `type(value)` 的 MRO 找**，不是普通属性通道。
+    // 类对象（value 本身是 `type` 的实例）因此要走**元类 MRO**；普通 `attribute_lookup`
+    // 会在类自己的命名空间里找到实例用的 `__format__`（未绑定）⇒ 调用缺 self。
+    let attribute = match crate::executor::attribute::attribute_lookup_special(instance, value, "__format__") {
+        Ok(attribute) => attribute,
+        Err(ExecError::Raised { exception }) => {
+            // SAFETY: exception 是存活对象。
+            let ty = unsafe { exception.get().as_ref() }.ty();
+            if instance.is_subtype(
+                ty,
+                instance.hot_type(crate::HotId::AttributeError).expect("AttributeError 已登记"),
+            ) {
+                exception.discard();
+                return Ok(None);
+            }
+            return Err(ExecError::Raised { exception });
+        }
+        Err(error) => return Err(error),
     };
     let spec_value = instance.new_str(spec);
     {
         let Some(caller) = instance.current_frame() else {
             instance.release(spec_value);
-            instance.release(method);
+            if let crate::executor::Attribute::Owned(found) = attribute {
+                instance.release(found);
+            }
             return Err(instance.raise_builtin_error("SystemError", "format 缺少当前帧"));
         };
         // SAFETY: caller 正在执行本次 format() 调用。
@@ -201,8 +219,26 @@ pub fn call_format_dunder(
         caller.set_call_completion(crate::frame::CallCompletion::Text(
             crate::frame::TextProtocol::Format,
         ));
-        let outcome = crate::executor::call::call_callable(instance, method, None, vec![spec_value], Vec::new(), 0);
-        instance.release(method);
+        let outcome = match attribute {
+            crate::executor::Attribute::Method { function, this } => {
+                crate::executor::call::call_callable(instance, function, Some(this), vec![spec_value], Vec::new(), 0)
+            }
+            crate::executor::Attribute::Value(found) => {
+                crate::executor::call::call_callable(instance, found, Some(value), vec![spec_value], Vec::new(), 0)
+            }
+            crate::executor::Attribute::Owned(found) => {
+                let outcome = crate::executor::call::call_callable(
+                    instance,
+                    found,
+                    Some(value),
+                    vec![spec_value],
+                    Vec::new(),
+                    0,
+                );
+                instance.release(found);
+                outcome
+            }
+        };
         return match outcome {
             Err(ExecError::DeferredScriptCall {
                 frame,
