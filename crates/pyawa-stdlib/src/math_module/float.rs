@@ -253,28 +253,6 @@ pub(crate) fn real_argument(instance: &Instance, value: NonNull<Header>) -> Resu
     ))
 }
 
-/// 取一个整数实参（`int_of` ✓）。
-pub(crate) fn int_argument(instance: &Instance, args: &[NonNull<Header>], name: &str) -> Result<i64, ExecError> {
-    let Some(value) = args.first() else {
-        return Err(instance.raise_builtin_error(
-            "TypeError",
-            &format!("{name}() takes exactly one argument (0 given)"),
-        ));
-    };
-    instance
-        .int_of(*value)
-        .and_then(|value| value.to_i64())
-        .ok_or_else(|| {
-            let kind = instance.type_name(instance.type_of(*value)).to_owned();
-            // 参照口径：给**别的类型**报这句话；大整数（本层 `to_i64` 不认）不在这一档：
-            // 见 `big_int_argument` ✓（round 67 起 `gcd`／`lcm` 走它 ✓）。
-            instance.raise_builtin_error(
-                "TypeError",
-                &format!("'{kind}' object cannot be interpreted as an integer"),
-            )
-        })
-}
-
 /// 取一个**任意精度整数**实参（round 67）：`math.gcd`／`lcm` 要收大整数 ✓
 /// （`fractions.Fraction.__new__` 拿 `7 * (2**61-1)` 调 `math.gcd` ✓）。
 pub(crate) fn big_int_argument(
@@ -657,18 +635,30 @@ pub(crate) fn factorial_native(
     args: &[NonNull<Header>],
     _kwargs: &[(NonNull<Header>, NonNull<Header>)],
 ) -> Result<NonNull<Header>, ExecError> {
-    let value = int_argument(instance, args, "factorial")?;
-    if value < 0 {
+    let Some(raw) = args.first() else {
+        return Err(instance.raise_builtin_error(
+            "TypeError",
+            "factorial() takes exactly one argument (0 given)",
+        ));
+    };
+    let value = big_int_argument(instance, *raw, "factorial")?;
+    if value.signum() < 0 {
         return Err(instance.raise_builtin_error(
             "ValueError",
             "factorial() not defined for negative values",
         ));
     }
-    let mut acc: i64 = 1;
-    for factor in 2..=value {
-        acc = acc.saturating_mul(factor);
+    let Some(limit) = value.to_i64() else {
+        return Err(instance.raise_builtin_error(
+            "OverflowError",
+            "factorial() argument should not exceed 9223372036854775807",
+        ));
+    };
+    let mut acc = pyawa_core::bigint::BigInt::from_i64(1);
+    for factor in 2..=limit {
+        acc = acc.mul(&pyawa_core::bigint::BigInt::from_i64(factor));
     }
-    Ok(instance.new_int(acc))
+    Ok(instance.new_int_value(pyawa_core::bigint::IntValue::from_big(acc)))
 }
 
 /// `math.isnan(x)` 一类 ✓（`float` 实参 ✓）。
