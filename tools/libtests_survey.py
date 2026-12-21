@@ -19,6 +19,10 @@
       实测基线的**数字**不写死在这里（会漂 ✗）—— 以 `NEXT.md`「现在」段与随代码提交的
       台账为准（**一处真相**：本文件只定义口径与做法）。
 
+运行环境：`libtests_testpkg.ensure_overlay` 会把上游 testsuite 与仓内 `Lib/test/` 合并成
+      一个普通 `test` 包（`target/libtests_testpkg`）——上游 testsuite 的 deb 没有
+      `test/__init__.py`，不合并时 `import test.pickletester` 一类会被仓内包遮住 ✗。
+
 用法::
 
     python3 tools/libtests_survey.py                      # 全量（target/debug/pyawa）
@@ -35,6 +39,8 @@ import signal
 import subprocess
 import sys
 import tempfile
+
+from libtests_testpkg import ensure_overlay
 
 WORKSPACE = pathlib.Path(__file__).resolve().parent.parent
 # 官方套件数据＝`libpython3.14-testsuite` deb 解到 `target/upstream/extracted/` 的 usr 数据根
@@ -86,7 +92,7 @@ def _run_capture(cmd, cwd, env, timeout):
         text = (err_file.read() + out_file.read()).decode("utf-8", "replace")
         return proc.returncode, text
 
-def run_named(binary: pathlib.Path, path: pathlib.Path, timeout: float):
+def run_named(binary: pathlib.Path, path: pathlib.Path, timeout: float, pythonpath: str):
     """**以导入名再跑一次**（官方 regrtest 的派发形状；`tools/libtests_named_runner.py` ✓）。
 
     直接跑脚本时模块名是 `__main__`；官方套件的 doctest 期望文本带**模块限定名**
@@ -95,8 +101,7 @@ def run_named(binary: pathlib.Path, path: pathlib.Path, timeout: float):
     """
     runner = WORKSPACE / "tools/libtests_named_runner.py"
     env = dict(os.environ)
-    parent = str(path.parent.parent)
-    env["PYTHONPATH"] = parent + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+    env["PYTHONPATH"] = pythonpath + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
     with tempfile.TemporaryDirectory() as td:
         code, _text = _run_capture(
             [str(binary), str(runner), str(path), "test." + path.stem],
@@ -107,12 +112,11 @@ def run_named(binary: pathlib.Path, path: pathlib.Path, timeout: float):
         return code == 0
 
 
-def run_one(binary: pathlib.Path, path: pathlib.Path, timeout: float):
-    # `test_*.py` 需要 `import test.support` ⇒ 把 **test/ 的父目录**放进 PYTHONPATH
-    # （否则会误报 ModuleNotFoundError: No module named 'test.support' —— 首版踩过 ✓）。
+def run_one(binary: pathlib.Path, path: pathlib.Path, timeout: float, pythonpath: str):
+    # `test_*.py` 需要 `import test.support` ⇒ 把**合并测试包**放进 PYTHONPATH
+    # （见 `libtests_testpkg`；否则上游 testsuite 的帮助模块会被仓内 `test` 包遮住 ✗）。
     env = dict(os.environ)
-    parent = str(path.parent.parent)
-    env["PYTHONPATH"] = parent + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+    env["PYTHONPATH"] = pythonpath + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
     with tempfile.TemporaryDirectory() as td:
         code, out = _run_capture([str(binary), str(path)], td, env, timeout)
         if code is None:
@@ -131,7 +135,7 @@ def run_one(binary: pathlib.Path, path: pathlib.Path, timeout: float):
         else:
             kind = "ok"
         # **上下文复核**（round 63）：直接跑失败、但按导入名跑通过 ⇒ 记为 ok（官方跑法 ✓）。
-        if kind in ("runtime", "unimplemented") and run_named(binary, path, timeout):
+        if kind in ("runtime", "unimplemented") and run_named(binary, path, timeout, pythonpath):
             return path.name, "ok", "OK (named-import harness)"
         return path.name, kind, msg[:200]
 
@@ -179,6 +183,10 @@ def main() -> None:
         build_hint = "cargo build --release --bin pyawa" if args.release else "cargo build --bin pyawa"
         sys.exit(f"找不到 CLI：{binary}（先 {build_hint}）")
 
+    # 官方 testsuite 的 deb 只有 `test/` 下的文件、没有 `test/__init__.py`；不合并进仓内
+    # `Lib/test` 的话，`import test.pickletester` 一类会被仓内 `test` 包遮住 ⇒ 误报缺模块。
+    pythonpath = str(ensure_overlay(root))
+
     files = sorted(root.glob("test_*.py"))
     if args.limit:
         files = files[: args.limit]
@@ -208,7 +216,7 @@ def main() -> None:
             for offset in range(0, len(pending), args.jobs):
                 batch = pending[offset : offset + args.jobs]
                 for name, kind, msg in pool.map(
-                    lambda p: run_one(binary, p, args.timeout), batch
+                    lambda p: run_one(binary, p, args.timeout, pythonpath), batch
                 ):
                     done[name] = (kind, msg)
                     if kind == "syntax":
@@ -233,7 +241,7 @@ def main() -> None:
     else:
         with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
             for name, kind, msg in pool.map(
-                lambda p: run_one(binary, p, args.timeout), files
+                lambda p: run_one(binary, p, args.timeout, pythonpath), files
             ):
                 rows.append((name, kind, msg))
                 if kind == "syntax":
