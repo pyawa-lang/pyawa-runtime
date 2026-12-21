@@ -12,6 +12,9 @@
 口径：签名去掉测试名、路径与数字，只用于**排序与分组**；它不是判据（`CM-15` 同理）。
       未修项按 `MS-19` 判据补充处理：合法 Python 被拒/报错＝新差异，必须修。
 
+运行环境与 `libtests_survey.py` 相同：使用 `libtests_testpkg.ensure_overlay` 生成的
+      合并 `test` 包（上游 testsuite ＋ 仓内 `Lib/test/`）。
+
 用法::
 
     python3 tools/libtests_triage.py                 # 默认：只看 FAILED 类
@@ -27,6 +30,8 @@ import re
 import subprocess
 import sys
 import tempfile
+
+from libtests_testpkg import ensure_overlay
 
 WORKSPACE = pathlib.Path(__file__).resolve().parent.parent
 SURVEY = WORKSPACE / "target/libtests_survey.tsv"
@@ -66,10 +71,9 @@ def extract_signature(text: str):
     return "", "(empty output)"
 
 
-def run_one(binary: pathlib.Path, path: pathlib.Path, timeout: float):
+def run_one(binary: pathlib.Path, path: pathlib.Path, timeout: float, pythonpath: str):
     env = dict(os.environ)
-    parent = str(path.parent.parent)
-    env["PYTHONPATH"] = parent + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+    env["PYTHONPATH"] = pythonpath + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
     with tempfile.TemporaryDirectory() as td:
         try:
             proc = subprocess.run(
@@ -105,6 +109,9 @@ def main() -> None:
     if binary is None:
         binary = (RELEASE_BIN if args.release else DEFAULT_BIN).resolve()
 
+    # 与 `libtests_survey.py` 同一份合并测试包（见 `libtests_testpkg.py`）。
+    pythonpath = str(ensure_overlay(root))
+
     rows = []
     for line in survey.read_text(encoding="utf-8").splitlines()[1:]:
         parts = line.split("\t")
@@ -124,7 +131,7 @@ def main() -> None:
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
         for name, kind, reason in rows:
             _file, test, sig = pool.submit(
-                run_one, binary, (root / name).resolve(), args.timeout
+                run_one, binary, (root / name).resolve(), args.timeout, pythonpath
             ).result()
             results.append((name, test, sig))
             groups[sig] += 1
