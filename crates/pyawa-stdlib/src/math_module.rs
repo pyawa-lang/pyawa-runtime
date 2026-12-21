@@ -23,5 +23,7 @@ use pyawa_core::{ExecError, Header, Instance, NativeFn};
 mod float;
 pub(crate) use float::*;
 pub use float::{NAME, DOC};
+mod exponent;
+pub(crate) use exponent::*;
 mod extras;
 pub use extras::{build};
