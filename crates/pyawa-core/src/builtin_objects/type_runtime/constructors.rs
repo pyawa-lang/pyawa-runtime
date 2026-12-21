@@ -253,6 +253,19 @@ pub(crate) fn function_has_code(
         && unsafe { &*candidate.as_ptr().cast::<FunctionObject>() }.code() == code
 }
 
+/// 取零参 `super()` 的第一个实参（`self`）。若该槽被编译成 cell（方法里有嵌套函数捕获
+/// `self`，如 `RawConfigParser.items` 的 lambda），`frame.local(0)` 给的是 **cell 对象**，
+/// 必须再取 cell 的内容；否则 `super()` 会拿一个 cell 当 `__self__`，MRO 变成 `[cell, object]`。
+fn super_self(frame: &crate::Frame) -> Option<NonNull<Header>> {
+    let value = frame.local(0).ok().flatten()?;
+    if frame.cell_index(0).is_some() {
+        // SAFETY: 该槽是 cell；`frame.local` 交出的就是那个 CellObject。
+        unsafe { &*value.as_ptr().cast::<crate::cell::CellObject>() }.value()
+    } else {
+        Some(value)
+    }
+}
+
 /// **`super()`**（**零参**）✓（第 233 轮）：从**当前帧**取 `self` ✓，从 `co_qualname` 取**定义该方法的类名** ✓
 ///（`A.hi` ⇒ `A` ✓，在**当前全局**里查 ✓）。
 ///
@@ -293,7 +306,7 @@ pub fn super_new(
         found
     } else {
         // **慢路**：函数里／嵌套定义的类不在全局里 ⇒ 按"类字典持有当前 code"反查定义类。
-        let this = frame.local(0).ok().flatten();
+        let this = super_self(frame);
         match this.and_then(|value| find_defining_class(instance, code_header, value)) {
             Some(found) => found,
             // 慢路也找不到 ⇒ **保留原来的报错**（不吞错 ✓）。
@@ -305,7 +318,7 @@ pub fn super_new(
             }
         }
     };
-    let this = frame.local(0).ok().flatten().ok_or_else(|| {
+    let this = super_self(frame).ok_or_else(|| {
         instance.raise_builtin_error("RuntimeError", "super(): 当前帧没有第一个实参")
     })?;
     let super_type = instance.hot_type(HotId::Super).ok_or(crate::ExecError::Unsupported {
