@@ -83,6 +83,7 @@ raw_unicode_escape_encode.py	python	a,b,c,d	-	-
 exception_reduce_pickle.py	python	a,b,c,d	-	-
 raw_unicode_escape_decode.py	python	a,b,c,d,e,f	-	-
 bytes_join_iterable.py	python	a,b,c,d	-	-
+math_binary.py	python	a,b,c,d,e,f,g	-	-
 class_with_object.py	python	-	-	-
 rust_modules_import.py	python	-	-	-
 errno_module.py	python	-	-	-

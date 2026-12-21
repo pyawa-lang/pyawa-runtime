@@ -237,6 +237,10 @@ pub fn build(instance: &Instance) -> NonNull<Header> {
         // **P3-38 S3e-2**（task-65）：`test_math` 导入期/用例要 `isclose`／`nextafter` ✓
         ("isclose", isclose_native as NativeFn),
         ("nextafter", nextafter_native as NativeFn),
+        ("exp2", exp2_native as NativeFn),
+        ("frexp", frexp_native as NativeFn),
+        ("ldexp", ldexp_native as NativeFn),
+        ("ulp", ulp_native as NativeFn),
     ];
     for (name, handler) in natives {
         let native = make_native(instance, name, *handler);
