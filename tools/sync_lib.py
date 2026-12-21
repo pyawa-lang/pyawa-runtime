@@ -688,6 +688,62 @@ SLICE = (
     "test/xmltests.py",
     "test/xpickle_worker.py",
 
+    # **补齐全量纯 Python stdlib**（保证层）：主来源里有、仓内此前缺失、且当前过
+    # `lib_compile` 的 52 个文件。`ctypes/` 按 CM-17 走未提供路径；`plistlib.py` 与
+    # `test/typinganndata/ann_module695.py` 仍卡编译器缺口，暂不在本批。
+    "_distutils_system_mod.py",
+    "_strptime.py",
+    "antigravity.py",
+    "bz2.py",
+    "cProfile.py",
+    "compileall.py",
+    "config-3.14-x86_64-linux-gnu/python-config.py",
+    "configparser.py",
+    "curses/__init__.py",
+    "curses/ascii.py",
+    "curses/has_key.py",
+    "curses/panel.py",
+    "curses/textpad.py",
+    "dbm/gnu.py",
+    "dbm/sqlite3.py",
+    "ensurepip/__init__.py",
+    "ensurepip/__main__.py",
+    "ensurepip/_uninstall.py",
+    "fileinput.py",
+    "getpass.py",
+    "gzip.py",
+    "imaplib.py",
+    "lzma.py",
+    "multiprocessing/heap.py",
+    "nturl2path.py",
+    "pty.py",
+    "pydoc.py",
+    "smtplib.py",
+    "sqlite3/__init__.py",
+    "sqlite3/__main__.py",
+    "sqlite3/dbapi2.py",
+    "sqlite3/dump.py",
+    "sre_compile.py",
+    "sre_constants.py",
+    "sre_parse.py",
+    "ssl.py",
+    "stringprep.py",
+    "symtable.py",
+    "timeit.py",
+    "trace.py",
+    "tracemalloc.py",
+    "tty.py",
+    "turtle.py",
+    "venv/__init__.py",
+    "wsgiref/types.py",
+    "xml/dom/expatbuilder.py",
+    "xml/sax/saxutils.py",
+    "zipimport.py",
+    "zoneinfo/__init__.py",
+    "zoneinfo/_common.py",
+    "zoneinfo/_tzpath.py",
+    "zoneinfo/_zoneinfo.py",
+
 )
 
 #: `--sync` 要**跳过**的已知坏文件（相对上游 stdlib 的路径 ⇒ 原由）。**只影响 `--sync`** ✓；
@@ -699,11 +755,10 @@ SLICE = (
 #: 两条既有 glob 会把它们重新拉回来 ✗ ⇒ 这里显式排除 ✓（否则"跑一次 `--sync` 就红闸门" ✗）。
 #: **task-31 收账**（P3-34 ✓）：`unittest/mock.py` 已回 `SLICE`（`1j` 字面量与 `complex()` 构造面落地，
 #: 过 `lib_compile`）⇒ 只剩 `multiprocessing/heap.py` 一条（链式赋值的非名字目标，P3-35 一族）。
-SYNC_EXCLUDE = frozenset(
-    {
-        "multiprocessing/heap.py",
-    }
-)
+#: **当前为空**：`multiprocessing/heap.py` 在链式赋值非名字目标支持后已过 `lib_compile`，
+#: 本批回 `SLICE`。`plistlib.py` 与 `test/typinganndata/ann_module695.py` 仍因编译器缺口
+#: 不进 `SLICE`（`ctypes/` 另按 `CM-17` 走未提供路径）。
+SYNC_EXCLUDE = frozenset()
 
 
 def upstream_prefix() -> pathlib.Path:
