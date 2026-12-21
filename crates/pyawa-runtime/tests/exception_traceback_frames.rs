@@ -197,3 +197,42 @@ frame-released True
 fn exception_traceback_frames_match_reference() {
     assert_eq!(run("face", FACE_SCRIPT), FACE_EXPECTED);
 }
+
+
+/// `frame.clear()` 对**正在执行的帧**必须抛 `RuntimeError`（轻量执行帧也要拦住）。
+/// 回归：`FrameChainGuard::light` 不维护 `FRAME_STACK`，只查侧车栈会放行 ⇒
+/// `with` 的 `__exit__` 调 `traceback.clear_frames(tb)` 时把调用者帧清掉，随后
+/// `StackUnderflow`。
+const CLEAR_EXECUTING_SCRIPT: &str = r#"import traceback
+
+class Ctx:
+    def __enter__(self):
+        return self
+    def __exit__(self, exc_type, exc_value, tb):
+        traceback.clear_frames(tb)
+        return True
+
+with Ctx():
+    raise TypeError("boom")
+print("with-ok")
+
+def probe():
+    try:
+        1 / 0
+    except ZeroDivisionError as exc:
+        frame = exc.__traceback__.tb_frame
+    try:
+        frame.clear()
+    except RuntimeError as error:
+        print("clear-error", error)
+    else:
+        print("clear-no-error")
+
+probe()
+"#;
+
+#[test]
+fn clearing_an_executing_frame_raises() {
+    let stdout = run("clear-executing", CLEAR_EXECUTING_SCRIPT);
+    assert_eq!(stdout, "with-ok\nclear-error cannot clear an executing frame\n");
+}
