@@ -711,35 +711,85 @@ pub fn enumerate_new(
     instance: &Instance,
     _bound: Option<NonNull<Header>>,
     args: &[NonNull<Header>],
-    _kwargs: &[(NonNull<Header>, NonNull<Header>)],
+    kwargs: &[(NonNull<Header>, NonNull<Header>)],
 ) -> Result<NonNull<Header>, crate::ExecError> {
-    let Some(iterable) = args.first() else {
+    let mut iterable = args.first().copied();
+    let mut start_object = args.get(1).copied();
+    if args.len() > 2 {
         return Err(instance.raise_builtin_error(
             "TypeError",
-            "enumerate() missing required argument 'iterable' (pos 1)",
+            &format!(
+                "enumerate() takes at most 2 arguments ({} given)",
+                args.len() + kwargs.len()
+            ),
+        ));
+    }
+    for (key, value) in kwargs {
+        match instance.text_of(*key) {
+            Some("iterable") => {
+                if iterable.is_some() {
+                    return Err(instance.raise_builtin_error(
+                        "TypeError",
+                        "enumerate() got multiple values for argument 'iterable'",
+                    ));
+                }
+                iterable = Some(*value);
+            }
+            Some("start") => {
+                if start_object.is_some() {
+                    return Err(instance.raise_builtin_error(
+                        "TypeError",
+                        "enumerate() got multiple values for argument 'start'",
+                    ));
+                }
+                start_object = Some(*value);
+            }
+            Some(other) => {
+                return Err(instance.raise_builtin_error(
+                    "TypeError",
+                    &format!("'{other}' is an invalid keyword argument for enumerate()"),
+                ));
+            }
+            None => {
+                return Err(instance.raise_builtin_error(
+                    "TypeError",
+                    "enumerate() keywords must be strings",
+                ));
+            }
+        }
+    }
+    let Some(iterable) = iterable else {
+        return Err(instance.raise_builtin_error(
+            "TypeError",
+            "enumerate() missing required argument 'iterable'",
         ));
     };
-    let start = match args.get(1) {
-        Some(value) => instance
-            .int_of(*value)
-            .and_then(|value| value.to_i64())
-            .ok_or_else(|| {
-                instance.raise_builtin_error("TypeError", "'something else' object cannot be interpreted as an integer")
-            })?,
-        None => 0,
+    let start = match start_object {
+        Some(value) => instance.int_of(value).ok_or_else(|| {
+            let type_name = instance.type_name(instance.type_of(value));
+            instance.raise_builtin_error(
+                "TypeError",
+                &format!("'{type_name}' object cannot be interpreted as an integer"),
+            )
+        })?,
+        None => crate::bigint::IntValue::from_i64(0),
     };
     // **与 `map`／`filter` 走同一处**（`iter_object` ＋ `advance_iterator` ✓）：`collect_iterable` 对
     // **非 list／tuple 的可迭代对象**会报一条张冠李戴的消息 ✗（`bytes(<可迭代>)：只接线了 list／tuple` ✓
     // —— 与 `bytes` 毫无关系 ✓，第 338 轮做 `filter` 时撞过同一处 ✓），而 `advance_iterator` 接的
     // 是**迭代协议** ✓ ⇒ 字符串／生成器／`range` 都能摊 ✓。返回的每项是**新引用** ✓ ⇒ 直接交给元组 ✓。
-    let inner = instance.iter_object(*iterable)?;
+    let inner = instance.iter_object(iterable)?;
     let mut items: Vec<NonNull<Header>> = Vec::new();
     let mut index = start;
     while let Some(value) = instance.advance_iterator(inner)? {
-        let counter = instance.new_int(index);
+        let counter = instance.new_int_value(index.clone());
         let pair = instance.new_tuple(vec![counter, value]);
         items.push(pair);
-        index += 1;
+        index = crate::bigint::IntValue::from_big(
+            index
+                .to_bigint()
+                .add(&crate::bigint::BigInt::from_i64(1)),
+        );
     }
     // SAFETY: inner 由本函数持有 ⇒ 用完交还实例 ✓。
     unsafe { instance.release_object(inner.as_ptr()) };
