@@ -1148,11 +1148,12 @@ core 不碰平台 ✓），由组合根（CLI）注册域实现后再供 Python 
   任意多个整数；`isqrt`／`factorial` 只接受非负整数（负数消息照参照）；`isnan`／`isinf`／`isfinite`
   按 `f64` 自带方法；常量 `e`／`pi`／`tau`／`inf`／`nan`；`fsum`／`sumprod`／`prod`／`modf`／
   `isclose`／`nextafter`／`ldexp`／`frexp`／`exp2`／`ulp`／`acosh`／`asinh`／`atanh`／`comb`／
-  `dist`／`erf`／`fma`／`gamma`／`perm`／`remainder` 均在面内；数学参数按 `__float__`、整数参数按
-  `__index__` 转换（Decimal／Fraction／自定义 `__float__`／`__index__`）。
+  `dist`／`erf`／`fma`／`gamma`／`perm`／`remainder` 均在面内；`factorial` 走任意精度结果；
+  数学参数按 `__float__`、整数参数按 `__index__` 转换（Decimal／Fraction／自定义 `__float__`／`__index__`）。
 - **如实未接线面（`CM-6`；禁止伪造）**：无缺名；**已知偏差**：`erf`／`erfc` 用 Abramowitz–Stegun
   7.1.26 有理逼近（非 libm 逐位），`gamma`／`lgamma` 用 Lanczos 近似；`comb`／`perm` 的乘积迭代
-  上限为 1,000,000（超过报 `OverflowError`）；`fma` 走 `f64::mul_add` 的融合舍入。
+  上限为 1,000,000（超过报 `OverflowError`）；`factorial` 的参数超过 `i64` 范围报 `OverflowError`；
+  `fma` 走 `f64::mul_add` 的融合舍入。
 - **验收**：对拍语料 `math_module.py`（＋浮点语料 `libtest_floats_failure.py`／`libtest_floats_identical.py`）。
 
 #### 5.2.27 `_random`（**纯计算** —— 第 722 轮）
