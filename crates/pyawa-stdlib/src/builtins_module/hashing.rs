@@ -661,11 +661,10 @@ pub(crate) fn abs_native(
     if let Some((real, imag)) = instance.complex_value(value) {
         return Ok(instance.new_float(real.hypot(imag)));
     }
-    // **宿主对象**：统一协议入口（宿主 `getattr_fn` 优先，`PLAN` §12.12 oracle）。
-    if instance.has_host_object_ops(value) {
-        if let Some(result) = instance.call_protocol_method(value, "__abs__", &[])? {
-            return Ok(result);
-        }
+    // **任意对象的 `__abs__`**：此前只对宿主对象走协议，普通 Python 实例
+    // （Fraction 等）会落到 TypeError；与 `unary_public` 的 `-x`/`+x` 对齐。
+    if let Some(result) = instance.call_protocol_method(value, "__abs__", &[])? {
+        return Ok(result);
     }
     let message = format!("bad operand type for abs(): '{}'", type_name(instance, value));
     Err(instance.raise_builtin_error("TypeError", &message))
