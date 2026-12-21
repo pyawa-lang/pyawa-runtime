@@ -35,6 +35,8 @@ pub(crate) use file::*;
 pub use file::{open_native};
 mod text;
 pub(crate) use text::*;
+mod file_name;
+pub(crate) use file_name::*;
 mod stringio;
 pub(crate) use stringio::*;
 
