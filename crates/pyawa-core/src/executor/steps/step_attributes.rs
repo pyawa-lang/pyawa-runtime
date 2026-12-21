@@ -27,10 +27,7 @@ pub(super) fn step_attributes<'a>(instance: &'a Instance, frame: &Owned<'a, Fram
                     if method_flag {
                         if let Some(plan) = plan {
                             if let Some(ic) = plan.attr_slots.get(offset).and_then(|slot| slot.get()) {
-                                if ic.kind == 5
-                                    && ic.type_address == instance.type_of(object).as_ptr() as usize
-                                    && ic.type_version == instance.type_version()
-                                {
+                                if crate::executor::quickening::method_ic_matches(instance, object, &ic) {
                                     if let Some(function) = NonNull::new(ic.value_address as *mut Header) {
                                         push(instance, frame.get(), function)?;
                                         push(instance, frame.get(), object)?;
@@ -193,16 +190,20 @@ pub(super) fn step_attributes<'a>(instance: &'a Instance, frame: &Owned<'a, Fram
                                     if cacheable && direct {
                                         if let Some(plan) = plan {
                                             if let Some(slot) = plan.attr_slots.get(offset) {
-                                                slot.set(Some(crate::code::AttrInline {
-                                                    kind: 5,
-                                                    type_address,
-                                                    type_version: version,
-                                                    mapping_address: 0,
-                                                    keys_version: 0,
-                                                    position: 0,
-                                                    key_address: 0,
-                                                    value_address: function.as_ptr() as usize,
-                                                }));
+                                                if let Some((mapping_address, keys_version)) =
+                                                    crate::executor::quickening::method_ic_mapping_state(instance, object)
+                                                {
+                                                    slot.set(Some(crate::code::AttrInline {
+                                                        kind: 5,
+                                                        type_address,
+                                                        type_version: version,
+                                                        mapping_address,
+                                                        keys_version,
+                                                        position: 0,
+                                                        key_address: 0,
+                                                        value_address: function.as_ptr() as usize,
+                                                    }));
+                                                }
                                             }
                                         }
                                     }

@@ -27,6 +27,8 @@ use core::ptr::NonNull;
 
 mod guards;
 pub(crate) use guards::*;
+mod method_cache;
+pub(crate) use method_cache::*;
 mod caches;
 pub(crate) use caches::*;
 mod locals;
