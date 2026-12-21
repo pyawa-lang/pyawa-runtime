@@ -526,12 +526,14 @@ pub(crate) fn resolve_type_method(
     let type_address = object_type.as_ptr() as usize;
     let version = instance.type_version();
     if let Some(ic) = plan.attr_slots.get(method_attr_offset).and_then(|slot| slot.get()) {
-        if ic.kind == 5
-            && ic.type_address == type_address
-            && ic.type_version == version
-        {
+        if crate::executor::quickening::method_ic_matches(instance, object, &ic) {
             return NonNull::new(ic.value_address as *mut Header);
         }
+    }
+    if instance.is_type_object(object)
+        || crate::executor::quickening::method_ic_has_instance_attr(instance, object, method_name)
+    {
+        return None;
     }
     let (owner, entry) = instance.type_lookup_owner(object_type, method_name)?;
     let _ = owner;
@@ -540,16 +542,20 @@ pub(crate) fn resolve_type_method(
         return None;
     }
     if let Some(slot) = plan.attr_slots.get(method_attr_offset) {
-        slot.set(Some(crate::code::AttrInline {
-            kind: 5,
-            type_address,
-            type_version: version,
-            mapping_address: 0,
-            keys_version: 0,
-            position: 0,
-            key_address: 0,
-            value_address: entry.as_ptr() as usize,
-        }));
+        if let Some((mapping_address, keys_version)) =
+            crate::executor::quickening::method_ic_mapping_state(instance, object)
+        {
+            slot.set(Some(crate::code::AttrInline {
+                kind: 5,
+                type_address,
+                type_version: version,
+                mapping_address,
+                keys_version,
+                position: 0,
+                key_address: 0,
+                value_address: entry.as_ptr() as usize,
+            }));
+        }
     }
     Some(entry)
 }
