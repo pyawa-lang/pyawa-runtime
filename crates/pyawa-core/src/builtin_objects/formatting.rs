@@ -311,6 +311,9 @@ pub fn getset_descriptor_get(
         // 类属性是描述符实例（`Lib/types.py` 的 `GetSetDescriptorType`／`MemberDescriptorType`
         // 就是这两个的 `type(...)`）⇒ `.__get__(f, function)` 走这里，语义与
         // `f.__code__`／`f.__globals__` **同一处真相**（转发到既有的原生访问器 ✓）。
+        "property_isabstract" => {
+            crate::builtin::property::property_isabstract_native(instance, bound, args, kwargs)
+        }
         "code" => crate::builtin::function::function_code_native(instance, None, args, kwargs),
         "globals" => crate::builtin::function::function_globals_native(instance, None, args, kwargs),
         // **`type.__dict__` 的类型属性面**（task-13 #d）：`__name__`／`__qualname__`／`__module__`

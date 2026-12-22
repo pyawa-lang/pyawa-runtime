@@ -360,13 +360,6 @@ pub unsafe fn property_getattr(
         // **`__isabstractmethod__` 委托 `fget`**（round 235）：参照 `property.__isabstractmethod__`
         // 就是 `fget.__isabstractmethod__`（没有给 `False` ✓）——`Lib/abc.py` 的 `abstractproperty`
         // 靠它判抽象 ✓（`test_abc.test_abstractproperty_basics` ✓）。
-        "__isabstractmethod__" => {
-            let found = instance
-                .attribute_optional_of(object.fget(), "__isabstractmethod__")
-                .ok()
-                .flatten();
-            return Some(found.unwrap_or_else(|| instance.retain(instance.singletons().boolean(false))));
-        }
         "getter" | "setter" | "deleter" => {}
         _ => return None,
     }
@@ -392,4 +385,44 @@ pub unsafe fn property_getattr(
         owner,
     ));
     Some(bound.into_raw().cast::<Header>())
+}
+
+
+/// `property.__isabstractmethod__` 的 getset 描述符 `__get__`：任一访问器抽象即为真。
+pub(crate) fn property_isabstract_native(
+    instance: &Instance,
+    _bound: Option<NonNull<Header>>,
+    args: &[NonNull<Header>],
+    _kwargs: &[(NonNull<Header>, NonNull<Header>)],
+) -> Result<NonNull<Header>, crate::ExecError> {
+    let Some(target) = args.first().copied() else {
+        return Err(instance.raise_builtin_error(
+            "TypeError",
+            "descriptor '__isabstractmethod__' of 'property' object needs an argument",
+        ));
+    };
+    let ty = instance.type_of(target);
+    if !instance
+        .hot_type(HotId::Property)
+        .is_some_and(|base| instance.is_subtype(ty, base))
+    {
+        let name = instance.type_name(ty);
+        return Err(instance.raise_builtin_error(
+            "TypeError",
+            &format!("descriptor '__isabstractmethod__' for 'property' objects doesn't apply to a '{name}' object"),
+        ));
+    }
+    // SAFETY: 类型已确认是 property 或其子类。
+    let object = unsafe { &*target.as_ptr().cast::<PropertyObject>() };
+    for part in [object.fget(), object.fset(), object.fdel()] {
+        if let Some(value) = instance.attribute_optional_discarding(part, "__isabstractmethod__") {
+            let is_abstract = instance.truthiness_of(value);
+            // SAFETY: value 是 attribute_optional_discarding 给的新引用。
+            unsafe { instance.release_object(value.as_ptr()) };
+            if is_abstract? {
+                return Ok(instance.retain(instance.singletons().boolean(true)));
+            }
+        }
+    }
+    Ok(instance.retain(instance.singletons().boolean(false)))
 }
