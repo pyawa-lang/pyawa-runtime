@@ -144,7 +144,8 @@ pub(crate) fn contains(
         let object = unsafe { &*container.as_ptr().cast::<TupleObject>() };
         for index in 0..object.len() {
             let element = object.item(index).expect("下标在范围内");
-            if crate::executor::protocol::equality_public(instance, item, element)? {
+            // 参照 `tuplecontains`：逐项 `element == item`（查找值在右）。
+            if crate::executor::protocol::equality_public(instance, element, item)? {
                 return Ok(true);
             }
         }

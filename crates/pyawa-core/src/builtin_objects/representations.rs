@@ -85,6 +85,7 @@ pub unsafe fn tuple_getattr(
     let handler: crate::NativeFn = match name {
         "count" => tuple_count_native,
         "index" => tuple_index_native,
+        "__contains__" => crate::builtin_objects::container_contains_native,
         _ => return None,
     };
     let owner = unsafe { NonNull::new_unchecked(ptr) };
@@ -143,8 +144,14 @@ pub(crate) fn tuple_index_argument(
     instance: &Instance,
     value: NonNull<Header>,
 ) -> Result<i64, crate::ExecError> {
-    match instance.int_of(value).and_then(|number| number.to_i64()) {
-        Some(number) => Ok(number),
+    match instance.int_of(value) {
+        Some(number) => Ok(number.to_i64().unwrap_or_else(|| {
+            if number.to_bigint().signum() < 0 {
+                i64::MIN
+            } else {
+                i64::MAX
+            }
+        })),
         None => Err(instance.raise_builtin_error(
             "TypeError",
             "slice indices must be integers or have an __index__ method",
@@ -171,7 +178,7 @@ pub unsafe fn tuple_count_native(
     let items = instance.tuple_items(this).unwrap_or_default();
     let mut count = 0i64;
     for item in items {
-        if crate::executor::values::values_equal_public(instance, item, wanted)? {
+        if crate::executor::protocol::equality_public(instance, item, wanted)? {
             count += 1;
         }
     }
@@ -211,13 +218,13 @@ pub unsafe fn tuple_index_native(
         None => length,
     };
     if start < 0 {
-        start += length;
+        start = start.saturating_add(length);
         if start < 0 {
             start = 0;
         }
     }
     if stop < 0 {
-        stop += length;
+        stop = stop.saturating_add(length);
         if stop < 0 {
             stop = 0;
         }
@@ -228,7 +235,7 @@ pub unsafe fn tuple_index_native(
     for index in start..stop.min(length) {
         // SAFETY: 下标在范围内 ⇒ item 由本对象持有。
         if let Some(item) = items.get(index as usize).copied() {
-            if crate::executor::values::values_equal_public(instance, item, wanted)? {
+            if crate::executor::protocol::equality_public(instance, item, wanted)? {
                 return Ok(instance.new_int(index));
             }
         }
