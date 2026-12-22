@@ -396,12 +396,15 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 - **归属**：指令表的数据与纯函数在 **`pyawa-core`**（`BC-38`：指令集是 VM 的一部分）；
   `pyawa-stdlib` 只是 Python 层的**包装**，**只转发不复制**——复制会造出第二个真相源
   （`crates/pyawa-stdlib/src/opcode.rs` 的文件头写着这条）
-- **`_opcode` 已落地**（导出§2.1 的全部 13 项，另加参照有的 `is_valid`）：
+- **`_opcode` 已落地**（导出 §2.1 的全部 13 项，另加参照有的 `is_valid`／`get_specialization_stats`）：
   - `stack_effect(opcode, oparg=None, *, jump=None)`：转发核心的坑位效应；`jump` 是**仅关键字**
   - `has_arg`／`has_const`／`has_name`／`has_jump`／`has_free`／`has_local`／`has_exc`：转发核心的谓词表
   - `get_intrinsic1_descs()`／`get_intrinsic2_descs()`／`get_special_method_names()`：返回 `list`
     （实测形态）；`get_nb_ops()`：返回 `list`，元素是 `(NB_名字, 符号)` **二元组**
-  - `get_executor(code, offset)`：Pyawa 无 JIT ⇒ **恒 `None`**（§2.1 明文允许）
+  - `get_executor(code, offset)`：Pyawa 无 JIT ⇒ **恒 `None`**（§2.1 明文允许）；
+  - `get_specialization_stats()`：本层不做 CPython 式特化 ⇒ **恒 `None`**；
+  - Python 可见的 `_opcode.stack_effect` 把 Pyawa 专有指令（`PYAWA_SPECIFIC`，如 `CHECK_ASSIGNMENT`）
+    当作未定义 opcode ⇒ `ValueError`（核心表仍供编译器内部使用）。
 - **`_opcode_metadata` 已落地**：`opmap`（名字 → 编号，转发 `OPMAP`）、`HAVE_ARGUMENT`、
   `MIN_INSTRUMENTED_OPCODE`；**`_specializations` 与 `_specialized_opmap` 必须为空 dict**
   （`BC-32`）——⚠ 参照实现的这两个表**非空**（实测 17／84 项），**别把它当期望**（§2.2 的警示）
