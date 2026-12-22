@@ -14,6 +14,8 @@ use core::ptr::NonNull;
 use crate::header::Header;
 use crate::instance::Instance;
 
+pub(crate) use super::float_methods::*;
+
 
 /// **`float` 的方法面**（第 352 轮）：`is_integer` ✓ 与 `as_integer_ratio` ✓
 /// （`dir(float)` 里最常用的两件 ✓；先前 `float` 类型**根本没有 getattr 槽** ✗ ⇒ 一律 AttributeError ✓）。
@@ -39,6 +41,10 @@ pub unsafe fn float_getattr(
         "as_integer_ratio" => float_as_integer_ratio_native,
         "conjugate" => float_conjugate_native,
         "hex" => float_hex_native,
+        "__floor__" => float_floor_native,
+        "__ceil__" => float_ceil_native,
+        "__trunc__" => float_trunc_native,
+        "__truediv__" => float_truediv_native,
         _ => return None,
     };
     let owner = unsafe { NonNull::new_unchecked(ptr) };
@@ -255,6 +261,19 @@ pub(crate) fn float_fromhex_native(
             "invalid hexadecimal floating-point string",
         ));
     };
+    if value.is_infinite() {
+        let trimmed = text.trim();
+        let body = trimmed
+            .strip_prefix('-')
+            .or_else(|| trimmed.strip_prefix('+'))
+            .unwrap_or(trimmed);
+        if !body.eq_ignore_ascii_case("inf") && !body.eq_ignore_ascii_case("infinity") {
+            return Err(instance.raise_builtin_error(
+                "OverflowError",
+                "hexadecimal value too large to represent as a float",
+            ));
+        }
+    }
     Ok(instance.new_float(value))
 }
 
@@ -346,6 +365,10 @@ fn parse_hex_float(text: &str) -> Option<f64> {
             value = value * 16.0 + f64::from(character.to_digit(16)?);
         }
     }
+    // 尾数为零时任意指数都只给同号零（避免把 `0x0p...` 的指数当溢出）。
+    if value == 0.0 {
+        return Some(f64::from_bits(0).copysign(if negative { -1.0 } else { 1.0 }));
+    }
     // 2 的幂缩放：`2^(exponent - 4×fraction_len)`；次正规指数不能用 `powi`
     //（`2^-1074` 处 `powi` 会下溢成 0），分块乘精确的 2 的幂并让硬件按 IEEE 舍入。
     let binary_exponent = exponent - 4 * i64::try_from(fraction_text.len()).ok()?;
@@ -357,6 +380,75 @@ fn parse_hex_float(text: &str) -> Option<f64> {
     }
     value = scale_by_power_of_two(value, binary_exponent);
     Some(if negative { -value } else { value })
+}
+
+const DECIMAL_DIGIT_STARTS: [u32; 76] = [
+    0x0030, 0x0660, 0x06F0, 0x07C0, 0x0966, 0x09E6, 0x0A66, 0x0AE6, 0x0B66, 0x0BE6, 0x0C66,
+    0x0CE6, 0x0D66, 0x0DE6, 0x0E50, 0x0ED0, 0x0F20, 0x1040, 0x1090, 0x17E0, 0x1810, 0x1946,
+    0x19D0, 0x1A80, 0x1A90, 0x1B50, 0x1BB0, 0x1C40, 0x1C50, 0xA620, 0xA8D0, 0xA900, 0xA9D0,
+    0xA9F0, 0xAA50, 0xABF0, 0xFF10, 0x104A0, 0x10D30, 0x10D40, 0x11066, 0x110F0, 0x11136,
+    0x111D0, 0x112F0, 0x11450, 0x114D0, 0x11650, 0x116C0, 0x116D0, 0x116DA, 0x11730, 0x118E0,
+    0x11950, 0x11BF0, 0x11C50, 0x11D50, 0x11DA0, 0x11F50, 0x16130, 0x16A60, 0x16AC0, 0x16B50,
+    0x16D70, 0x1CCF0, 0x1D7CE, 0x1D7D8, 0x1D7E2, 0x1D7EC, 0x1D7F6, 0x1E140, 0x1E2F0, 0x1E4F0,
+    0x1E5F1, 0x1E950, 0x1FBF0,
+];
+
+fn decimal_digit(character: char) -> Option<u32> {
+    let point = character as u32;
+    DECIMAL_DIGIT_STARTS
+        .iter()
+        .find(|start| point >= **start && point < **start + 10)
+        .map(|start| point - *start)
+}
+
+/// 校验十进制浮点串里的下划线（夹在两个十进制数字之间），并把 Unicode 十进制数字
+/// 规范化成 ASCII 数字，交给 `f64` 解析器。
+fn normalize_float_body(body: &str) -> Option<String> {
+    let characters: Vec<char> = body.chars().collect();
+    let mut out = String::with_capacity(body.len());
+    for (index, &character) in characters.iter().enumerate() {
+        if character == '_' {
+            if index == 0 || index + 1 >= characters.len() {
+                return None;
+            }
+            if decimal_digit(characters[index - 1]).is_none()
+                || decimal_digit(characters[index + 1]).is_none()
+            {
+                return None;
+            }
+            continue;
+        }
+        if let Some(digit) = decimal_digit(character) {
+            out.push(char::from_digit(digit, 10)?);
+        } else {
+            out.push(character);
+        }
+    }
+    Some(out)
+}
+
+/// `float(str)` 的十进制语法（严格单符号；不含十六进制浮点）。
+fn parse_float_text(text: &str) -> Option<f64> {
+    let trimmed = text.trim();
+    let (negative, body) = if let Some(rest) = trimmed.strip_prefix('-') {
+        (true, rest)
+    } else if let Some(rest) = trimmed.strip_prefix('+') {
+        (false, rest)
+    } else {
+        (false, trimmed)
+    };
+    if body.is_empty() || body.starts_with('+') || body.starts_with('-') {
+        return None;
+    }
+    let number = if body.eq_ignore_ascii_case("inf") || body.eq_ignore_ascii_case("infinity") {
+        f64::INFINITY
+    } else if body.eq_ignore_ascii_case("nan") {
+        f64::NAN
+    } else {
+        let cleaned = normalize_float_body(body)?;
+        cleaned.parse::<f64>().ok()?
+    };
+    Some(if negative { -number } else { number })
 }
 
 /// `float()`：`0.0`；`float(<整数>)`：**正确舍入**到最近的 double（溢出报 `OverflowError`，
@@ -389,30 +481,20 @@ pub unsafe fn float_new(
             // "float_new：这个实参形态还没接线（字符串解析等）" ✗）。口径照参照实测 ✓：
             // 前后空白去掉 ✓；`inf`／`infinity`／`nan` 及其带符号形式 ✓；其余交给 Rust 的 `f64` 解析 ✓
             // （它与 CPython 一样认 `1e3`／`.5`／`5.` ✓）；解析不了 ⇒ `ValueError` ✓（消息照参照 ✓）。
-            else if let Some(text) = instance.text_of(*only) {
-                let trimmed = text.trim();
-                let lowered = trimmed.to_ascii_lowercase();
-                let (negative, body) = match lowered.strip_prefix('-') {
-                    Some(rest) => (true, rest),
-                    None => (false, lowered.strip_prefix('+').unwrap_or(&lowered)),
-                };
-                let number = match body {
-                    "inf" | "infinity" => f64::INFINITY,
-                    "nan" => f64::NAN,
-                    // **解析去掉符号后的 `body`**（round 113 真 bug 修 ✗）：先前解析 `trimmed`（还带 `-`）
-                    // 之后再按 `negative` 取负 ⇒ `float('-1.0')` 变 **1.0** ✗（`float(' -1.0')` 同样 ✗）。
-                    // `test_optparse` 的 `nargs` 负坐标用例直接钉住 ✓。
-                    _ => match body.parse::<f64>() {
-                        Ok(number) => number,
-                        Err(_) => {
-                            return Err(instance.raise_builtin_error(
-                                "ValueError",
-                                &format!("could not convert string to float: '{trimmed}'"),
-                            ));
-                        }
-                    },
-                };
-                if negative { -number } else { number }
+            else if let Some(bytes) = instance.wtf8_of(*only) {
+                let parsed = std::str::from_utf8(bytes)
+                    .ok()
+                    .and_then(parse_float_text);
+                match parsed {
+                    Some(number) => number,
+                    None => {
+                        let quoted = crate::instance::quote_wtf8(bytes, false);
+                        return Err(instance.raise_builtin_error(
+                            "ValueError",
+                            &format!("could not convert string to float: {quoted}"),
+                        ));
+                    }
+                }
             } else if instance.complex_value(*only).is_some() {
                 // **`float(复数)`** ✓（task-30／P3-34）：参照**拒绝**（复数不是实数）⇒ 逐字实测文案 ✓
                 // （`float() argument must be a string or a real number, not 'complex'` ✓）。
@@ -440,29 +522,47 @@ pub unsafe fn float_new(
                 };
                 unsafe { instance.release_object(result.as_ptr()) };
                 number
+            } else if let Some(method) =
+                crate::executor::attribute::attribute_optional(instance, *only, "__index__")
+                    .ok()
+                    .flatten()
+            {
+                let outcome = crate::executor::call::call_value(instance, method, &[], &[]);
+                unsafe { instance.release_object(method.as_ptr()) };
+                let result = outcome?;
+                let integer = instance.int_of(result);
+                let kind = instance.type_name(instance.type_of(result)).to_owned();
+                unsafe { instance.release_object(result.as_ptr()) };
+                let Some(integer) = integer else {
+                    return Err(instance.raise_builtin_error(
+                        "TypeError",
+                        &format!("__index__ returned non-int (type {kind})"),
+                    ));
+                };
+                let wide = integer.to_bigint();
+                let number = wide.to_f64();
+                if number.is_infinite() && !wide.is_zero() {
+                    return Err(instance.raise_builtin_error(
+                        "OverflowError",
+                        "int too large to convert to float",
+                    ));
+                }
+                number
             } else if let Some(bytes) = instance.bytes_like_value(*only) {
                 // **`float(b'1.5')`**（参照也收 bytes／bytearray ✓；解析口径同字符串 ✓）。
-                let text = String::from_utf8_lossy(&bytes).into_owned();
-                let trimmed = text.trim();
-                let lowered = trimmed.to_ascii_lowercase();
-                let (negative, body) = match lowered.strip_prefix('-') {
-                    Some(rest) => (true, rest),
-                    None => (false, lowered.strip_prefix('+').unwrap_or(&lowered)),
-                };
-                let number = match body {
-                    "inf" | "infinity" => f64::INFINITY,
-                    "nan" => f64::NAN,
-                    _ => match body.parse::<f64>() {
-                        Ok(number) => number,
-                        Err(_) => {
-                            return Err(instance.raise_builtin_error(
-                                "ValueError",
-                                &format!("could not convert string to float: {trimmed}"),
-                            ));
-                        }
-                    },
-                };
-                if negative { -number } else { number }
+                let parsed = std::str::from_utf8(&bytes)
+                    .ok()
+                    .and_then(parse_float_text);
+                match parsed {
+                    Some(number) => number,
+                    None => {
+                        let quoted = crate::instance::quote_bytes(&bytes);
+                        return Err(instance.raise_builtin_error(
+                            "ValueError",
+                            &format!("could not convert string to float: {quoted}"),
+                        ));
+                    }
+                }
             } else {
                 // **其余实参形态 ⇒ 参照的 `TypeError`**（round 131 真缺口）：先前落"未接线" ✗ ⇒
                 // `float(None)` 一类把整个套件 abort 掉（`test_statistics` 实测 type=NoneType ✓）。
@@ -500,12 +600,26 @@ pub(crate) fn float_repr_text(value: f64) -> String {
         return if value > 0.0 { "inf" } else { "-inf" }.to_owned();
     }
     let text = format!("{value:?}");
-    // Rust：`1e16`；参照实现：`1e+16`（指数带符号）
+    // Rust：`1e16`／`9.999999999999e-05`；参照实现：`1e+16`／`9.999999999999e-5`
+    // （指数总带符号、不保留前导零）。
     match text.split_once('e') {
-        Some((mantissa, exponent)) if !exponent.starts_with('-') && !exponent.starts_with('+') => {
-            format!("{mantissa}e+{exponent}")
+        Some((mantissa, exponent)) => {
+            let (sign, digits) = match exponent.as_bytes().first() {
+                Some(b'-') => ('-', &exponent[1..]),
+                Some(b'+') => ('+', &exponent[1..]),
+                _ => ('+', exponent),
+            };
+            let digits = digits.trim_start_matches('0');
+            let digits = if digits.is_empty() { "0" } else { digits };
+            // 参照的 `repr` 指数至少两位：`e-05`／`e+16`。
+            let padded = if digits.len() < 2 {
+                format!("0{digits}")
+            } else {
+                digits.to_owned()
+            };
+            format!("{mantissa}e{sign}{padded}")
         }
-        _ => text,
+        None => text,
     }
 }
 

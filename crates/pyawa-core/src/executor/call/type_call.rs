@@ -107,12 +107,8 @@ pub(super) fn construct_type_callable(
         })
         .unwrap_or(false)
         || instance
-            .type_lookup_owner(class, "__new__")
-            .map(|(owner, _)| {
-                Some(owner) != instance.hot_type(HotId::Object)
-                    && Some(owner) != instance.hot_type(HotId::List)
-            })
-            .unwrap_or(false);
+            .type_lookup(class, "__new__")
+            .is_some_and(|found| !crate::builtin_objects::is_default_new(instance, found));
     if list_like && !kwargs.is_empty() && !user_constructor {
         for argument in args {
             release(instance, argument);
@@ -139,6 +135,23 @@ pub(super) fn construct_type_callable(
             instance,
             "TypeError",
             "bool() takes no keyword arguments",
+        ));
+    }
+    let float_like = instance
+        .hot_type(HotId::Float)
+        .is_some_and(|float_type| instance.is_subtype(class, float_type));
+    if float_like && !kwargs.is_empty() && !user_constructor {
+        for argument in args {
+            release(instance, argument);
+        }
+        for (key, value) in kwargs {
+            release(instance, key);
+            release(instance, value);
+        }
+        return Err(raise_builtin(
+            instance,
+            "TypeError",
+            "float() takes no keyword arguments",
         ));
     }
     // **覆写优先、槽兜底**（第 605 轮真 bug 修 ✗）：参照的 `type.__call__` 只做

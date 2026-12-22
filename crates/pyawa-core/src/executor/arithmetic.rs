@@ -227,7 +227,12 @@ pub fn arithmetic_public(
                     return Err(instance.raise_builtin_error("ZeroDivisionError", "division by zero"));
                 }
                 // 参照的 `%` 取**除数**的符号（`math.fmod` 取被除数 ⇒ 不能直接用 ✓）
-                a - (a / b).floor() * b
+                let remainder = a - (a / b).floor() * b;
+                if remainder == 0.0 {
+                    f64::from_bits(0).copysign(b)
+                } else {
+                    remainder
+                }
             }
             "**" => {
                 // 负底数 ＋ 非整数指数在参照里给**复数** ⇒ 本层如实报未实现（不静默给 NaN ✗）

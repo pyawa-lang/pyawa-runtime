@@ -22,5 +22,6 @@ pub(crate) mod property;
 pub(crate) mod int;
 pub(crate) mod function;
 pub(crate) mod float;
+pub(crate) mod float_methods;
 pub(crate) mod thread;
 pub(crate) mod typing;
