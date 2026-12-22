@@ -47,6 +47,20 @@ pub(crate) fn compile_class_scope(
     } else {
         statements
     };
+    // **类体既不是函数也不是模块层**：`yield`／`import *` 都在类体里非法。
+    if statements_have_yield(body) {
+        let message = if statements_have_yield_from(body) {
+            "'yield from' outside function"
+        } else {
+            "'yield' outside function"
+        };
+        return Err(CompileError::Syntax(message.to_owned()));
+    }
+    if statements_have_star_import(body) {
+        return Err(CompileError::Syntax(
+            "import * only allowed at module level".to_owned(),
+        ));
+    }
     let mut emitter = Emitter {
         comprehension_locals: Vec::new(),
         pending_cleanups: Vec::new(),
@@ -340,6 +354,20 @@ pub(crate) fn compile_scope(
     } else {
         statements
     };
+    // **作用域限定语法**：`yield` 只能在函数里；``from … import *`` 只能在模块层。
+    if kind != ScopeKind::Function && statements_have_yield(body) {
+        let message = if statements_have_yield_from(body) {
+            "'yield from' outside function"
+        } else {
+            "'yield' outside function"
+        };
+        return Err(CompileError::Syntax(message.to_owned()));
+    }
+    if kind != ScopeKind::Module && statements_have_star_import(body) {
+        return Err(CompileError::Syntax(
+            "import * only allowed at module level".to_owned(),
+        ));
+    }
     let mut emitter = Emitter {
         comprehension_locals: Vec::new(),
         pending_cleanups: Vec::new(),
