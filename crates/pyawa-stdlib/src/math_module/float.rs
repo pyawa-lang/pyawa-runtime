@@ -132,6 +132,10 @@ pub(crate) fn nextafter_native(
             }
         }
     }
+    let default_steps = match steps_value {
+        None => true,
+        Some(value) => value == instance.singletons().none(),
+    };
     let steps = match steps_value {
         None => 1i64,
         Some(value) if value == instance.singletons().none() => 1i64,
@@ -183,6 +187,13 @@ pub(crate) fn nextafter_native(
         } else {
             float_from_order_key(x_key - steps as i128)
         }
+    };
+    // 缺省 `steps` 的 `nextafter(x, 0)` 在 `|x| = 最小次正规` 时落到**同号零**（参照的
+    // `nextafter` 语义）；显式 `steps=` 的参照实现走按位距离，符号不同。
+    let result = if default_steps && x != 0.0 && y == 0.0 && result == 0.0 {
+        if x.is_sign_negative() { -0.0 } else { 0.0 }
+    } else {
+        result
     };
     Ok(instance.new_float(result))
 }
@@ -241,7 +252,7 @@ pub(crate) fn real_argument(instance: &Instance, value: NonNull<Header>) -> Resu
         return Ok(number);
     }
     // Decimal／Fraction／FloatLike 一类：按 CPython 的 `__float__` 协议转换。
-    if let Ok(Some(method)) = instance.attribute_optional_of(value, "__float__") {
+    if let Some(method) = instance.attribute_optional_of(value, "__float__")? {
         let outcome = pyawa_core::executor::call::call_value(instance, method, &[], &[]);
         instance.release(method);
         let result = outcome?;
@@ -274,7 +285,7 @@ pub(crate) fn big_int_argument(
         return Ok(integer.to_bigint());
     }
     // `__index__` 协议（IntSubclass／MyIndexable 等）：结果可为任意精度整数。
-    if let Ok(Some(method)) = instance.attribute_optional_of(value, "__index__") {
+    if let Some(method) = instance.attribute_optional_of(value, "__index__")? {
         let outcome = pyawa_core::executor::call::call_value(instance, method, &[], &[]);
         instance.release(method);
         let result = outcome?;
@@ -357,8 +368,6 @@ unary_float!(acos_native, "acos", |value, instance| {
     Ok(value.acos())
 });
 unary_float!(atan_native, "atan", |value, _| Ok(value.atan()));
-unary_float!(sinh_native, "sinh", |value, _| Ok(value.sinh()));
-unary_float!(cosh_native, "cosh", |value, _| Ok(value.cosh()));
 unary_float!(tanh_native, "tanh", |value, _| Ok(value.tanh()));
 unary_float!(fabs_native, "fabs", |value, _| Ok(value.abs()));
 unary_float!(log1p_native, "log1p", |value, instance| {
@@ -370,7 +379,7 @@ unary_float!(log1p_native, "log1p", |value, instance| {
     }
     Ok(value.ln_1p())
 });
-unary_float!(expm1_native, "expm1", |value, _| Ok(value.exp_m1()));unary_float!(cbrt_native, "cbrt", |value, _| Ok(value.cbrt()));
+unary_float!(cbrt_native, "cbrt", |value, _| Ok(value.cbrt()));
 
 // `lgamma(x)` ✓（第 722 轮）：`Lib/random.py:56` 要它（`from math import lgamma as _lgamma` ✓，
 // 给 `gammavariate` 当常数 ✓）。
@@ -507,13 +516,32 @@ pub(crate) fn hypot_native(
     if !kwargs.is_empty() {
         return Err(instance.raise_builtin_error("TypeError", "math.hypot() takes no keyword arguments"));
     }
-    // 逐项 `f64::hypot`：避免平方的溢出/下溢，并贴近参照的逐项累加。
-    let mut total = 0.0f64;
+    let mut values = Vec::with_capacity(args.len());
     for argument in args {
-        let value = real_argument(instance, *argument)?;
-        total = total.hypot(value);
+        values.push(real_argument(instance, *argument)?);
     }
-    Ok(instance.new_float(total))
+    Ok(instance.new_float(hypot_values(&mut values)))
+}
+
+/// 多值 `hypot` 的公共口径：任意 inf 吸收 NaN、无穷与 NaN 之外的有限值**按绝对值升序**
+/// 逐项 `f64::hypot`（消除实参排列差异；`testHypot` 的"把最大值移到最后"用例）。
+pub(crate) fn hypot_values(values: &mut [f64]) -> f64 {
+    if values.iter().any(|value| value.is_infinite()) {
+        return f64::INFINITY;
+    }
+    if values.iter().any(|value| value.is_nan()) {
+        return f64::NAN;
+    }
+    values.sort_by(|a, b| {
+        a.abs()
+            .partial_cmp(&b.abs())
+            .unwrap_or(core::cmp::Ordering::Equal)
+    });
+    let mut total = 0.0f64;
+    for value in values.iter() {
+        total = total.hypot(*value);
+    }
+    total
 }
 
 /// `math.gcd(*integers)` ✓（负数取绝对值 ✓；没有实参 ⇒ 0 ✓）。
@@ -694,41 +722,3 @@ pub(crate) fn modf_native(
     let integral_object = instance.new_float(integral);
     Ok(instance.new_tuple(vec![fraction_object, integral_object]))
 }
-
-pub(crate) fn fsum_native(
-    instance: &Instance,
-    _bound: Option<NonNull<Header>>,
-    args: &[NonNull<Header>],
-    _kwargs: &[(NonNull<Header>, NonNull<Header>)],
-) -> Result<NonNull<Header>, ExecError> {
-    let Some(iterable) = args.first() else {
-        return Err(instance.raise_builtin_error("TypeError", "fsum() takes exactly one argument (0 given)"));
-    };
-    let mut sum = 0.0f64;
-    // **走迭代器协议**（round 134 重试）：`statistics.py` 的 `fsum(map(...))`／生成器都用它 ✓。
-    let iterator = instance.iter_object(*iterable)?;
-    loop {
-        let next = instance.advance_iterator(iterator);
-        match next {
-            Ok(Some(value)) => {
-                let outcome = real_argument(instance, value);
-                instance.release(value);
-                match outcome {
-                    Ok(number) => sum += number,
-                    Err(error) => {
-                        instance.release(iterator);
-                        return Err(error);
-                    }
-                }
-            }
-            Ok(None) => break,
-            Err(error) => {
-                instance.release(iterator);
-                return Err(error);
-            }
-        }
-    }
-    instance.release(iterator);
-    Ok(instance.new_float(sum))
-}
-

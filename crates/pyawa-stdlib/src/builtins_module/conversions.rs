@@ -47,6 +47,47 @@ pub(crate) fn chr_native(
 }
 
 /// `bin`／`oct`／`hex` 的共同实现（`base` 是 2／8／16，前缀照参照实现）。
+/// `bin`/`oct`/`hex` 的整数参数：任意精度 int、int 子类，或 `__index__` 协议。
+fn radix_argument(
+    instance: &Instance,
+    value: NonNull<Header>,
+) -> Result<pyawa_core::bigint::BigInt, ExecError> {
+    if let Some(integer) = instance.int_of(value) {
+        return Ok(integer.to_bigint());
+    }
+    let ty = instance.type_of(value);
+    let method = match pyawa_core::executor::attribute::attribute_optional(
+        instance,
+        ty.cast::<Header>(),
+        "__index__",
+    ) {
+        Ok(Some(method)) => method,
+        Ok(None) => {
+            return Err(instance.raise_builtin_error(
+                "TypeError",
+                &format!(
+                    "'{}' object cannot be interpreted as an integer",
+                    type_name(instance, value)
+                ),
+            ))
+        }
+        Err(error) => return Err(error),
+    };
+    let outcome = pyawa_core::executor::call::call_value(instance, method, &[value], &[]);
+    instance.release(method);
+    let result = outcome?;
+    let integer = instance.int_of(result);
+    let kind = instance.type_name(instance.type_of(result));
+    instance.release(result);
+    match integer {
+        Some(integer) => Ok(integer.to_bigint()),
+        None => Err(instance.raise_builtin_error(
+            "TypeError",
+            &format!("__index__ returned non-int (type {kind})"),
+        )),
+    }
+}
+
 pub(crate) fn radix_native(
     instance: &Instance,
     name: &str,
@@ -54,24 +95,9 @@ pub(crate) fn radix_native(
     args: &[NonNull<Header>],
 ) -> Result<NonNull<Header>, ExecError> {
     need_args(instance, name, args, 1)?;
-    let value = args[0];
-    let integer = match instance.int_value(value) {
-        Some(integer) => integer,
-        None => {
-            let message = format!(
-                "'{}' object cannot be interpreted as an integer",
-                type_name(instance, value)
-            );
-            return Err(instance.raise_builtin_error("TypeError", &message));
-        }
-    };
-    let sign = if integer < 0 { "-" } else { "" };
-    let magnitude = integer.unsigned_abs();
-    let digits = match base {
-        2 => format!("{magnitude:b}"),
-        8 => format!("{magnitude:o}"),
-        _ => format!("{magnitude:x}"),
-    };
+    let integer = radix_argument(instance, args[0])?;
+    let sign = if integer.signum() < 0 { "-" } else { "" };
+    let digits = integer.abs().to_radix(base);
     let prefix = match base {
         2 => "0b",
         8 => "0o",

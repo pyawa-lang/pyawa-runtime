@@ -57,7 +57,16 @@ pub(crate) fn atanh_native(
             &format!("expected a number between -1 and 1, got {value:?}"),
         ));
     }
-    Ok(instance.new_float(value.atanh()))
+    if value == 0.0 || value.is_nan() {
+        return Ok(instance.new_float(value));
+    }
+    let result = if value.abs() > 0.5 {
+        // 近 ±1 时 Rust 的 `atanh` 失准；用 log1p 差分避免相消。
+        0.5 * (value.ln_1p() - (-value).ln_1p())
+    } else {
+        value.atanh()
+    };
+    Ok(instance.new_float(result))
 }
 
 fn erf_approx(value: f64) -> f64 {
@@ -231,7 +240,7 @@ pub(crate) fn dist_native(
             return Err(error);
         }
     };
-    let mut total = 0.0f64;
+    let mut differences = Vec::new();
     loop {
         let left_item = match instance.advance_iterator(left) {
             Ok(item) => item,
@@ -276,13 +285,13 @@ pub(crate) fn dist_native(
                         return Err(error);
                     }
                 };
-                total = total.hypot(left_number - right_number);
+                differences.push(left_number - right_number);
             }
         }
     }
     instance.release(right);
     instance.release(left);
-    Ok(instance.new_float(total))
+    Ok(instance.new_float(hypot_values(&mut differences)))
 }
 
 fn loop_count(instance: &Instance, count: &BigInt) -> Result<i64, ExecError> {

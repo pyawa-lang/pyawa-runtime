@@ -10,9 +10,10 @@
 /// `BC-41` 要求它随 `.pyac` 头部一起判陈旧。取值由实现维护。
 ///
 /// 版本 2：新增 Pyawa 专有指令 `CHECK_ASSIGNMENT`（`BC-65`／`TS-47`）。
+/// 版本 5：闭包分析只收名字读取，不再把属性名当作自由变量引用。
 /// **W6-9**：编译器把 `obj.m()` 的 `LOAD_ATTR` 改为取方法位（oparg 低位），
 /// 旧 `.pyac` 里的 flag=0 字节码仍能跑但吃不到新路径 ⇒ 提升版本清缓存。
-pub const INSTRUCTION_SET_VERSION: u32 = 4;
+pub const INSTRUCTION_SET_VERSION: u32 = 5;
 
 /// `BC-30`（实测）：有参指令的编号下界。
 pub const HAVE_ARGUMENT: u16 = 43;

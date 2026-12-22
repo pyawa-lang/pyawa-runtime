@@ -1151,6 +1151,7 @@ core 不碰平台 ✓），由组合根（CLI）注册域实现后再供 Python 
   按 `f64` 自带方法；常量 `e`／`pi`／`tau`／`inf`／`nan`；`fsum`／`sumprod`／`prod`／`modf`／
   `isclose`／`nextafter`／`ldexp`／`frexp`／`exp2`／`ulp`／`acosh`／`asinh`／`atanh`／`comb`／
   `dist`／`erf`／`fma`／`gamma`／`perm`／`remainder` 均在面内；`factorial` 走任意精度结果；
+  `fsum` 以 `2**-1074` 为单位精确累加后按最近偶数舍入；
   数学参数按 `__float__`、整数参数按 `__index__` 转换（Decimal／Fraction／自定义 `__float__`／`__index__`）。
 - **如实未接线面（`CM-6`；禁止伪造）**：无缺名；**已知偏差**：`erf`／`erfc` 用 Abramowitz–Stegun
   7.1.26 有理逼近（非 libm 逐位），`gamma`／`lgamma` 用 Lanczos 近似；`comb`／`perm` 的乘积迭代

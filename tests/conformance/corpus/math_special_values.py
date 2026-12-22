@@ -26,6 +26,13 @@ class FloatLike:
     def __float__(self):
         return 41.9
 
+class BadDescr:
+    def __get__(self, obj, objtype=None):
+        raise ValueError('bad')
+
+class BadFloat:
+    __float__ = BadDescr()
+
 a = math.isnan(math.asin(float('nan'))) and math.isnan(math.acos(float('nan')))
 b = False
 try:
@@ -108,3 +115,31 @@ x = float(Fraction(1, 10**400)) == 0.0
 y = 1 / 10**400 == 0.0
 z = 10**400 / 10**400 == 1.0
 aa = 10**400 / 10**399 == 10.0
+
+ab = math.nextafter(-math.ldexp(1.0, -1074), 0.0) == 0.0
+ac = math.copysign(1.0, math.nextafter(-math.ldexp(1.0, -1074), 0.0)) == -1.0
+ad = math.atanh(-0.9999999999999999) == -18.714973875118524
+ae = False
+try:
+    math.sinh(720.0)
+except OverflowError:
+    ae = True
+af = False
+try:
+    math.cosh(720.0)
+except OverflowError:
+    af = True
+ag = math.hypot(1.5, 1.5, 0.5) == math.hypot(1.5, 0.5, 1.5)
+ah = math.dist((1.5, 1.5, 0.5), (0, 0, 0)) == math.dist((1.5, 0.5, 1.5), (0, 0, 0))
+
+ai = False
+try:
+    math.expm1(1000.0)
+except OverflowError:
+    ai = True
+aj = math.expm1(float('inf')) == float('inf')
+ak = False
+try:
+    math.dist([1], [BadFloat()])
+except ValueError:
+    ak = True

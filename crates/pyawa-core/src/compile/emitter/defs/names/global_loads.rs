@@ -23,6 +23,7 @@ pub(crate) fn global_load_names(unit: &CompiledUnit) -> Vec<String> {
         match opcode::opname(opcode) {
             Some("LOAD_GLOBAL") => push((merged >> 1) as usize, &mut out),
             Some("LOAD_NAME") => push(merged as usize, &mut out),
+            Some("LOAD_FROM_DICT_OR_GLOBALS") => push(merged as usize, &mut out),
             _ => {}
         }
         extended = if opcode::opname(opcode) == Some("EXTENDED_ARG") {

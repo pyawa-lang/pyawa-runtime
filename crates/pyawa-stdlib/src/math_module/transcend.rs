@@ -56,3 +56,46 @@ pub(crate) fn tan_native(
 ) -> Result<NonNull<Header>, ExecError> {
     trig_native(instance, args, "tan", f64::tan)
 }
+
+fn hyperbolic_native(
+    instance: &Instance,
+    args: &[NonNull<Header>],
+    name: &str,
+    operation: fn(f64) -> f64,
+) -> Result<NonNull<Header>, ExecError> {
+    let value = float_argument(instance, args, name)?;
+    let result = operation(value);
+    if result.is_infinite() && value.is_finite() {
+        return Err(instance.raise_builtin_error("OverflowError", "math range error"));
+    }
+    Ok(instance.new_float(result))
+}
+pub(crate) fn sinh_native(
+    instance: &Instance,
+    _bound: Option<NonNull<Header>>,
+    args: &[NonNull<Header>],
+    _kwargs: &[(NonNull<Header>, NonNull<Header>)],
+) -> Result<NonNull<Header>, ExecError> {
+    hyperbolic_native(instance, args, "sinh", f64::sinh)
+}
+pub(crate) fn expm1_native(
+    instance: &Instance,
+    _bound: Option<NonNull<Header>>,
+    args: &[NonNull<Header>],
+    _kwargs: &[(NonNull<Header>, NonNull<Header>)],
+) -> Result<NonNull<Header>, ExecError> {
+    let value = float_argument(instance, args, "expm1")?;
+    let result = value.exp_m1();
+    if result.is_infinite() && value.is_finite() {
+        return Err(instance.raise_builtin_error("OverflowError", "math range error"));
+    }
+    Ok(instance.new_float(result))
+}
+pub(crate) fn cosh_native(
+    instance: &Instance,
+    _bound: Option<NonNull<Header>>,
+    args: &[NonNull<Header>],
+    _kwargs: &[(NonNull<Header>, NonNull<Header>)],
+) -> Result<NonNull<Header>, ExecError> {
+    hyperbolic_native(instance, args, "cosh", f64::cosh)
+}
