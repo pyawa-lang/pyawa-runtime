@@ -444,34 +444,16 @@ impl Emitter {
                         container,
                         key,
                         target_span,
-                        span: _,
+                        span,
                     } => {
-                        self.emit_expression(container)?;
-                        self.emit_expression(key)?;
-                        self.emit_at(
+                        self.emit_aug_assign_subscript(
+                            container,
+                            key,
+                            value,
                             *target_span,
-                            opcode::opcode("COPY").expect("COPY 在表里"),
-                            2,
-                        );
-                        self.emit_at(
-                            *target_span,
-                            opcode::opcode("COPY").expect("COPY 在表里"),
-                            2,
-                        );
-                        self.emit_binary_op_subscript(*target_span);
-                        self.emit_expression(value)?;
-                        self.emit_at(
                             *span,
-                            opcode::opcode("BINARY_OP").expect("BINARY_OP 在表里"),
                             oparg,
-                        );
-                        self.emit_at(*target_span, opcode::opcode("SWAP").expect("SWAP 在表里"), 3);
-                        self.emit_at(*target_span, opcode::opcode("SWAP").expect("SWAP 在表里"), 2);
-                        self.emit_at(
-                            *target_span,
-                            opcode::opcode("STORE_SUBSCR").expect("STORE_SUBSCR 在表里"),
-                            0,
-                        );
+                        )?;
                         // 收尾取**目标链**那段（实测 `a[i] += 2` 的收尾是 `(0,4)`）
                         self.epilogue_span = *target_span;
                     }
