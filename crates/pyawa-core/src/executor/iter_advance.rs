@@ -28,4 +28,6 @@ mod combinatorics;
 pub(crate) use combinatorics::*;
 mod adapters;
 pub(crate) use adapters::*;
+mod enumerate;
+pub(crate) use enumerate::*;
 

@@ -374,6 +374,19 @@ impl Instance {
             core::mem::size_of::<crate::builtin_objects::ItStateObject>(),
             crate::builtin_objects::ItStateObject::slots(),
         );
+        let enumerate_type = self.alloc_type_raw(
+            "enumerate",
+            core::mem::size_of::<crate::builtin_objects::ItStateObject>(),
+            crate::builtin_objects::ItStateObject::slots(),
+        );
+        assert!(
+            self.register_bases(
+                enumerate_type,
+                vec![self.hot_type(HotId::Object).expect("object 已登记")]
+            )
+            .is_some(),
+            "enumerate 的基类是 object"
+        );
 
         // **`range_iterator`** ✓（第 228 轮）：`range()` 的**常规**那一支 ✓（参照的名字 ✓）。
         let _range_iterator_type = self.alloc_type_raw(

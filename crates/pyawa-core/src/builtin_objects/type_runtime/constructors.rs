@@ -774,25 +774,18 @@ pub fn enumerate_new(
         })?,
         None => crate::bigint::IntValue::from_i64(0),
     };
-    // **与 `map`／`filter` 走同一处**（`iter_object` ＋ `advance_iterator` ✓）：`collect_iterable` 对
-    // **非 list／tuple 的可迭代对象**会报一条张冠李戴的消息 ✗（`bytes(<可迭代>)：只接线了 list／tuple` ✓
-    // —— 与 `bytes` 毫无关系 ✓，第 338 轮做 `filter` 时撞过同一处 ✓），而 `advance_iterator` 接的
-    // 是**迭代协议** ✓ ⇒ 字符串／生成器／`range` 都能摊 ✓。返回的每项是**新引用** ✓ ⇒ 直接交给元组 ✓。
+    // **惰性**（`P3-41` round 41 同族）：把内层迭代器与当前 Python int 下标存进
+    // `ItStateObject`；`advance_iterator` 的专用分支每步推进内层并交 `(下标, 值)`。
     let inner = instance.iter_object(iterable)?;
-    let mut items: Vec<NonNull<Header>> = Vec::new();
-    let mut index = start;
-    while let Some(value) = instance.advance_iterator(inner)? {
-        let counter = instance.new_int_value(index.clone());
-        let pair = instance.new_tuple(vec![counter, value]);
-        items.push(pair);
-        index = crate::bigint::IntValue::from_big(
-            index
-                .to_bigint()
-                .add(&crate::bigint::BigInt::from_i64(1)),
-        );
-    }
-    // SAFETY: inner 由本函数持有 ⇒ 用完交还实例 ✓。
-    unsafe { instance.release_object(inner.as_ptr()) };
-    Ok(instance.new_list(items))
+    let index = instance.new_int_value(start);
+    let ty = instance.hot_type(HotId::Enumerate).expect("enumerate 类型已登记");
+    let iterator = instance.alloc(crate::builtin_objects::ItStateObject::new(
+        ty,
+        core::cell::Cell::new(crate::builtin_objects::ItStateKind::Enumerate {
+            inner,
+            index,
+        }),
+    ));
+    Ok(iterator.into_raw().cast::<Header>())
 }
 

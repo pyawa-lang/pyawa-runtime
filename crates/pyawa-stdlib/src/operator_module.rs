@@ -361,6 +361,8 @@ use pyawa_core::{BuiltinFunctionObject, ExecError, Header, Instance, MethodObjec
 
 mod ops;
 pub(crate) use ops::*;
+mod length_hint;
+pub(crate) use length_hint::*;
 pub use ops::{NAME, DOC, build, build_underscore};
 mod module;
 pub(crate) use module::*;

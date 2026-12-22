@@ -55,6 +55,9 @@ pub(crate) fn advance_dedicated(
     if instance.hot_type_is(HotId::Filter, ty) {
         return Some(advance_filter(instance, iterator, opcode, depth));
     }
+    if instance.hot_type_is(HotId::Enumerate, ty) {
+        return Some(advance_enumerate(instance, iterator, opcode, depth));
+    }
     if instance.hot_type_is(HotId::ZipLongest, ty) {
         return Some(advance_zip_longest(instance, iterator, opcode, depth));
     }
