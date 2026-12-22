@@ -70,17 +70,9 @@ pub fn arithmetic_public(
                 return Ok(result);
             }
         }
-        // **双方都返回 `NotImplemented`** ⇒ 参照报 `unsupported operand type(s) for <op>: 'A' and 'B'` ✓
-        //（round 67：`DummyIntegral.__truediv__` 返回 `NotImplemented`、本层先前悄悄退回原生 int 除法 ✗
-        // ⇒ `test_numeric_tower.test_fractions` 的 `assertRaises(TypeError)` 红 ✓）。
-        let left_name = instance.type_name(instance.type_of(left)).to_owned();
-        let right_name = instance.type_name(instance.type_of(right)).to_owned();
-        return Err(instance.raise_builtin_error(
-            "TypeError",
-            &format!("unsupported operand type(s) for {symbol}: '{left_name}' and '{right_name}'"),
-        ));
+        // **双方都返回 `NotImplemented`** ⇒ 与最终回退共用同一条报文（含 `** or pow()` 口径）。
+        return Err(unsupported_operand(instance, left, right, symbol));
     }
-
     // **`str % value`**（printf 风格）✓（第 281 轮）：`Lib/` 里遍地都是 ✓ —— 实测第一个撞上的是
     // `codecs.py` 的 `raise SystemError('… %s' % e)` ✓（`encodings.*` 那一族因此全红 ✗）。
     if symbol == "%" {
@@ -226,10 +218,12 @@ pub fn arithmetic_public(
                 if b == 0.0 {
                     return Err(instance.raise_builtin_error("ZeroDivisionError", "division by zero"));
                 }
-                // 参照的 `%` 取**除数**的符号（`math.fmod` 取被除数 ⇒ 不能直接用 ✓）
-                let remainder = a - (a / b).floor() * b;
+                // 参照的 `%` 取**除数**的符号；`a % b` 的 `fmod` 语义在无穷除数下仍正确。
+                let remainder = a % b;
                 if remainder == 0.0 {
                     f64::from_bits(0).copysign(b)
+                } else if (b < 0.0) != (remainder < 0.0) {
+                    remainder + b
                 } else {
                     remainder
                 }

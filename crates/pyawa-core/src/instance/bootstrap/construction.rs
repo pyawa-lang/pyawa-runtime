@@ -26,6 +26,8 @@ impl Instance {
             text_signatures: RefCell::new(std::collections::HashMap::new()),
             builtin_function_modules: RefCell::new(std::collections::HashMap::new()),
             type_text_signatures: RefCell::new(std::collections::HashMap::new()),
+            type_qualnames: RefCell::new(crate::fast_hash::FastMap::default()),
+            type_name_overrides: RefCell::new(crate::fast_hash::FastMap::default()),
             getattribute_dispatching: Cell::new(false),
             trace_dispatching: Cell::new(false),
             raised_ledger: RefCell::new(crate::error_ledger::RaisedLedger::new()),

@@ -283,9 +283,6 @@ pub(crate) fn siphash13_zero(data: &[u8]) -> u64 {
 // - **不发的警告**（如实偏差）：参照对"两参里给 complex／`__complex__` 的 real"发
 //   `DeprecationWarning`，本层没有该警告通道（结果值一致）。
 //
-// **如实偏差**：`complex` 的 Python 子类构造未接线（core 的 `new_complex` 只造基类实例 ⇒
-// 本层对 `complex.__new__(子类, …)` 如实 `NotImplementedError`，不造错类型的实例）。
-
 pub(crate) fn complex_dunder_new_native(
     instance: &Instance,
     _bound: Option<NonNull<Header>>,
@@ -298,12 +295,6 @@ pub(crate) fn complex_dunder_new_native(
     let Some(complex_type) = instance.type_named("complex") else {
         return Err(instance.raise_builtin_error("NotImplementedError", "`complex` 类型未登记"));
     };
-    if class != complex_type.cast::<Header>() {
-        return Err(instance.raise_builtin_error(
-            "NotImplementedError",
-            "`complex` 的子类构造（`class C(complex)`）本层未接线：core 的 `new_complex` 只造基类实例（如实报）",
-        ));
-    }
     // 参照实测：`complex(z) is z` ⇒ **True**（单参、恰是 `complex`、无关键字 ⇒ 直接返回原对象）。
     if kwargs.is_empty() && args.len() == 2 {
         if instance.type_of(args[1]) == complex_type {
@@ -311,7 +302,11 @@ pub(crate) fn complex_dunder_new_native(
         }
     }
     let (real, imag) = complex_from_arguments(instance, &args[1..], kwargs)?;
-    Ok(instance.new_complex(real, imag))
+    if class == complex_type.cast::<Header>() {
+        return Ok(instance.new_complex(real, imag));
+    }
+    let type_object = class.cast::<pyawa_core::TypeObject>();
+    Ok(instance.new_complex_of_type(type_object, real, imag))
 }
 
 /// 把一次 `complex(...)` 调用的实参解析成 `(real, imag)`（口径见上方注释）。

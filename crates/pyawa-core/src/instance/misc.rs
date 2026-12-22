@@ -224,7 +224,7 @@ impl Instance {
     }
 
     /// 同上，入参是类型对象指针的便捷版（round 135）。
-    pub(crate) fn is_user_type_object(&self, ty: NonNull<TypeObject>) -> bool {
+    pub fn is_user_type_object(&self, ty: NonNull<TypeObject>) -> bool {
         self.is_user_type(ty.cast::<Header>())
     }
 

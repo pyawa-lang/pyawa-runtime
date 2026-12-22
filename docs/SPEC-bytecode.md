@@ -298,7 +298,8 @@ acc ??= 0                             # 只在 None 时赋值
   - **类的 `__qualname__`**：类命名空间里的 `__qualname__`（编译器按定义处写，如 `N2.D`／
     `outer.<locals>.K`）是唯一来源；方法/嵌套定义的 `__qualname__` 在类创建时按**类的完整
     qualname** 补全；类字典**不得**保留公开 `__qualname__` 键（参照 3.14：`getattr_static` 取到
-    的是 getset 描述符）。
+    的是 getset 描述符）。本层把类限定名与 `C.__name__` 的改名覆盖存进**类型对象旁表**（不进
+    类字典）：类字典里的私有键会污染 `enum` 的成员判定与 `typing.Protocol` 的非方法成员检查。
   - **`type.__dict__` 的类型属性**：`__name__`／`__qualname__`／`__module__`／`__bases__` **必须**
     是 `getset_descriptor` 实例（带 `__name__`／`__objclass__ is type`／`__doc__=None`／参照 repr），
     `__get__` 与属性通道**一处真相**；写/删按参照校验（heap 类型只收 str、静态类型
