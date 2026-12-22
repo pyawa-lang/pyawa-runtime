@@ -135,9 +135,11 @@ pub(crate) fn stop_iteration(instance: &Instance, value: Option<NonNull<Header>>
         Cell::new(false),
         RefCell::new(None),
     ));
+    let exception = object.into_raw().cast::<Header>();
+    crate::executor::runtime::attach_traceback(instance, exception);
     ExecError::Raised {
         // RAII 守卫接管这份新引用（`stop_iteration` 的异常对象由调用方消费/Drop 归还）。
-        exception: crate::raise_guard::RaiseRef::from_owned(instance, object.into_raw().cast::<Header>()),
+        exception: crate::raise_guard::RaiseRef::from_owned(instance, exception),
     }
 }
 
