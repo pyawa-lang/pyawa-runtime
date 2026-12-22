@@ -73,13 +73,11 @@ pub(crate) fn int_bit_count_native(
     let Some(owner) = bound else {
         return Err(instance.raise_builtin_error("TypeError", "bit_count 缺少 self"));
     };
-    let Some(value) = instance.int_of(owner).and_then(|value| value.to_i64()) else {
-        return Err(instance.raise_builtin_error(
-            "TypeError",
-            "bit_count 只接线了 i64 范围内的整数",
-        ));
+    let Some(value) = instance.int_of(owner) else {
+        return Err(instance.raise_builtin_error("TypeError", "bit_count 缺少整数"));
     };
-    Ok(instance.new_int(value.unsigned_abs().count_ones() as i64))
+    let count = value.to_bigint().abs().count_ones();
+    Ok(instance.new_int(count as i64))
 }
 
 /// **`int.bit_length` 的类型级描述符**（第 406 轮 ✓）：`_pydecimal.py:5648` 的

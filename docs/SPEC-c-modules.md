@@ -1144,7 +1144,9 @@ core 不碰平台 ✓），由组合根（CLI）注册域实现后再供 Python 
 - **归属**：**纯计算**（纯 Rust `f64`，不碰平台、不碰能力域）。
 - **能 import**：内建模块；上限榜上 `ModuleNotFoundError: No module named 'math'` 一族的卡点。
 - **已落地面**：参照的 **62 个公开名全部齐**。口径照参照实测：`floor`／`ceil`／`trunc` **返回 `int`**
-  （不是 `float`）；定义域错 ⇒ `ValueError: math domain error`；`log(x, base)` 两实参；`gcd`／`lcm`
+  （不是 `float`；优先走 `__floor__`／`__ceil__`／`__trunc__` 协议）；定义域错 ⇒ `ValueError`（多数为
+  `math domain error`，三角函数对 `inf` 报 `expected a finite input, got inf`）；`log(x, base)` 两实参；
+  `log`／`log2`／`log10` 对超出 float 范围的正大整数按位宽求值；`gcd`／`lcm`
   任意多个整数；`isqrt`／`factorial` 只接受非负整数（负数消息照参照）；`isnan`／`isinf`／`isfinite`
   按 `f64` 自带方法；常量 `e`／`pi`／`tau`／`inf`／`nan`；`fsum`／`sumprod`／`prod`／`modf`／
   `isclose`／`nextafter`／`ldexp`／`frexp`／`exp2`／`ulp`／`acosh`／`asinh`／`atanh`／`comb`／

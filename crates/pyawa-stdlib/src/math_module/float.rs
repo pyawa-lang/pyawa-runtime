@@ -338,12 +338,8 @@ unary_float!(sqrt_native, "sqrt", |value, instance| {
     }
     Ok(value.sqrt())
 });
-unary_float!(exp_native, "exp", |value, _| Ok(value.exp()));
-unary_float!(sin_native, "sin", |value, _| Ok(value.sin()));
-unary_float!(cos_native, "cos", |value, _| Ok(value.cos()));
-unary_float!(tan_native, "tan", |value, _| Ok(value.tan()));
 unary_float!(asin_native, "asin", |value, instance| {
-    if !(-1.0..=1.0).contains(&value) {
+    if !value.is_nan() && !(-1.0..=1.0).contains(&value) {
         return Err(instance.raise_builtin_error(
             "ValueError",
             &format!("expected a number in range from -1 up to 1, got {value:?}"),
@@ -352,7 +348,7 @@ unary_float!(asin_native, "asin", |value, instance| {
     Ok(value.asin())
 });
 unary_float!(acos_native, "acos", |value, instance| {
-    if !(-1.0..=1.0).contains(&value) {
+    if !value.is_nan() && !(-1.0..=1.0).contains(&value) {
         return Err(instance.raise_builtin_error(
             "ValueError",
             &format!("expected a number in range from -1 up to 1, got {value:?}"),
@@ -365,18 +361,6 @@ unary_float!(sinh_native, "sinh", |value, _| Ok(value.sinh()));
 unary_float!(cosh_native, "cosh", |value, _| Ok(value.cosh()));
 unary_float!(tanh_native, "tanh", |value, _| Ok(value.tanh()));
 unary_float!(fabs_native, "fabs", |value, _| Ok(value.abs()));
-unary_float!(log2_native, "log2", |value, instance| {
-    if value <= 0.0 {
-        return Err(instance.raise_builtin_error("ValueError", "expected a positive input"));
-    }
-    Ok(value.log2())
-});
-unary_float!(log10_native, "log10", |value, instance| {
-    if value <= 0.0 {
-        return Err(instance.raise_builtin_error("ValueError", "expected a positive input"));
-    }
-    Ok(value.log10())
-});
 unary_float!(log1p_native, "log1p", |value, instance| {
     if value <= -1.0 {
         return Err(instance.raise_builtin_error(
@@ -425,57 +409,6 @@ pub(crate) fn lanczos_log_gamma(x: f64) -> f64 {
 unary_float!(degrees_native, "degrees", |value, _| Ok(value.to_degrees()));
 unary_float!(radians_native, "radians", |value, _| Ok(value.to_radians()));
 
-/// 造一个"一元浮点 ⇒ 整型"的处理器 ✓（`floor`／`ceil`／`trunc` 返回 `int` ✓）。
-macro_rules! unary_int {
-    ($name:ident, $text:literal, $body:expr) => {
-        pub(crate) fn $name(
-            instance: &Instance,
-            _bound: Option<NonNull<Header>>,
-            args: &[NonNull<Header>],
-            _kwargs: &[(NonNull<Header>, NonNull<Header>)],
-        ) -> Result<NonNull<Header>, ExecError> {
-            let value = float_argument(instance, args, $text)?;
-            let f: fn(f64) -> f64 = $body;
-            let rounded = f(value);
-            // 超出 `i64` ⇒ 如实拒绝（大整数尚未落地 ⇒ 不静默给错值 ✗）
-            if !(rounded >= i64::MIN as f64 && rounded <= i64::MAX as f64) {
-                return Err(instance.raise_builtin_error(
-                    "OverflowError",
-                    "int too large to convert",
-                ));
-            }
-            Ok(instance.new_int(rounded as i64))
-        }
-    };
-}
-
-unary_int!(floor_native, "floor", |value| value.floor());
-unary_int!(ceil_native, "ceil", |value| value.ceil());
-unary_int!(trunc_native, "trunc", |value| value.trunc());
-
-/// `math.log(x[, base])` ✓（照参照：给了 `base` 就 `log(x, base)` ✓）。
-pub(crate) fn log_native(
-    instance: &Instance,
-    _bound: Option<NonNull<Header>>,
-    args: &[NonNull<Header>],
-    _kwargs: &[(NonNull<Header>, NonNull<Header>)],
-) -> Result<NonNull<Header>, ExecError> {
-    let value = float_argument(instance, args, "log")?;
-    if value <= 0.0 {
-        return Err(instance.raise_builtin_error("ValueError", "expected a positive input"));
-    }
-    match args.get(1) {
-        None => Ok(instance.new_float(value.ln())),
-        Some(base_header) => {
-            let base = real_argument(instance, *base_header)?;
-            if base <= 0.0 {
-                return Err(instance.raise_builtin_error("ValueError", "expected a positive input"));
-            }
-            Ok(instance.new_float(value.log(base)))
-        }
-    }
-}
-
 /// `math.pow(x, y)` ✓。
 pub(crate) fn pow_native(
     instance: &Instance,
@@ -483,15 +416,25 @@ pub(crate) fn pow_native(
     args: &[NonNull<Header>],
     _kwargs: &[(NonNull<Header>, NonNull<Header>)],
 ) -> Result<NonNull<Header>, ExecError> {
-    let (Some(x), Some(y)) = (args.first(), args.get(1)) else {
-        return Err(instance.raise_builtin_error("TypeError", "pow() takes exactly 2 arguments"));
-    };
-    let (x, y) = (real_argument(instance, *x)?, real_argument(instance, *y)?);
-    // 照参照：`0 ** 负数` ⇒ `ValueError: math domain error`（Rust 给 `inf` ✗）
-    if x == 0.0 && y < 0.0 {
+    if args.len() != 2 {
+        return Err(instance.raise_builtin_error(
+            "TypeError",
+            &format!("pow() takes exactly 2 arguments ({} given)", args.len()),
+        ));
+    }
+    let (x, y) = (real_argument(instance, args[0])?, real_argument(instance, args[1])?);
+    if x.is_finite() && x < 0.0 && y.is_finite() && y.fract() != 0.0 {
         return Err(domain(instance));
     }
-    Ok(instance.new_float(x.powf(y)))
+    // 仅有限负数指数才让 `0 ** y` 成为除零；`0 ** -inf` 参照给 `inf`。
+    if x == 0.0 && y.is_finite() && y < 0.0 {
+        return Err(domain(instance));
+    }
+    let result = x.powf(y);
+    if result.is_infinite() && x.is_finite() && y.is_finite() {
+        return Err(instance.raise_builtin_error("OverflowError", "math range error"));
+    }
+    Ok(instance.new_float(result))
 }
 
 /// `math.fmod(x, y)` ✓（`y == 0` ⇒ `ValueError: math domain error` ✓）。
@@ -501,12 +444,21 @@ pub(crate) fn fmod_native(
     args: &[NonNull<Header>],
     _kwargs: &[(NonNull<Header>, NonNull<Header>)],
 ) -> Result<NonNull<Header>, ExecError> {
-    let (Some(x), Some(y)) = (args.first(), args.get(1)) else {
-        return Err(instance.raise_builtin_error("TypeError", "fmod() takes exactly 2 arguments"));
-    };
-    let (x, y) = (real_argument(instance, *x)?, real_argument(instance, *y)?);
-    if y == 0.0 {
+    if args.len() != 2 {
+        return Err(instance.raise_builtin_error(
+            "TypeError",
+            &format!("fmod() takes exactly 2 arguments ({} given)", args.len()),
+        ));
+    }
+    let (x, y) = (real_argument(instance, args[0])?, real_argument(instance, args[1])?);
+    if x.is_nan() || y.is_nan() {
+        return Ok(instance.new_float(f64::NAN));
+    }
+    if y == 0.0 || x.is_infinite() {
         return Err(domain(instance));
+    }
+    if y.is_infinite() {
+        return Ok(instance.new_float(x));
     }
     Ok(instance.new_float(x % y))
 }
@@ -518,12 +470,15 @@ pub(crate) fn atan2_native(
     args: &[NonNull<Header>],
     _kwargs: &[(NonNull<Header>, NonNull<Header>)],
 ) -> Result<NonNull<Header>, ExecError> {
-    let (Some(y), Some(x)) = (args.first(), args.get(1)) else {
-        return Err(instance.raise_builtin_error("TypeError", "atan2() takes exactly 2 arguments"));
-    };
+    if args.len() != 2 {
+        return Err(instance.raise_builtin_error(
+            "TypeError",
+            &format!("atan2 expected 2 arguments, got {}", args.len()),
+        ));
+    }
     let (y, x) = (
-        real_argument(instance, *y)?,
-        real_argument(instance, *x)?,
+        real_argument(instance, args[0])?,
+        real_argument(instance, args[1])?,
     );
     Ok(instance.new_float(y.atan2(x)))
 }
@@ -584,9 +539,14 @@ pub(crate) fn lcm_native(
     args: &[NonNull<Header>],
     _kwargs: &[(NonNull<Header>, NonNull<Header>)],
 ) -> Result<NonNull<Header>, ExecError> {
-    let mut acc = pyawa_core::bigint::BigInt::from_i64(1);
+    // 先把所有实参转成整数，再处理零：`lcm(120, 0, 84.0)` 仍须报 TypeError。
+    let mut values = Vec::with_capacity(args.len());
     for argument in args {
-        let value = big_int_argument(instance, *argument, "lcm")?.abs();
+        values.push(big_int_argument(instance, *argument, "lcm")?);
+    }
+    let mut acc = pyawa_core::bigint::BigInt::from_i64(1);
+    for value in values {
+        let value = value.abs();
         if value.is_zero() {
             return Ok(instance.new_int(0));
         }

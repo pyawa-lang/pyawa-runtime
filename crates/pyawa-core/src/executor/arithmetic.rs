@@ -7,6 +7,7 @@
 //! * `use` 块照抄原文件 ✓（`cargo fix` 随后删多余的 ✓），缺失项由自愈循环补 ✓。
 
 use crate::executor::{numeric_payload, percent_format, sequence_repeat, set_operation, unsupported_operand};
+use crate::executor::arithmetic_big::divide_big_ints;
 use crate::HotId;
 use crate::executor::ExecError;
 use crate::header::Header;
@@ -142,6 +143,17 @@ pub fn arithmetic_public(
         return complex_arithmetic(instance, left, right, symbol, opcode);
     }
     if symbol == "/" {
+        // `int / int` 两侧任一超出 f64 时，按位长缩放做除法（`1 / 10**400` 应下溢为 0，
+        // 而不是把分母转成 float 报溢出）。
+        if let (Some(left_integer), Some(right_integer)) =
+            (instance.int_of(left), instance.int_of(right))
+        {
+            let left_big = left_integer.to_bigint();
+            let right_big = right_integer.to_bigint();
+            if left_big.to_f64().is_infinite() || right_big.to_f64().is_infinite() {
+                return divide_big_ints(instance, &left_big, &right_big);
+            }
+        }
         let left_number = numeric_payload(instance, left).ok_or_else(|| {
             unsupported_operand(instance, left, right, "/")
         })?;
@@ -779,3 +791,4 @@ pub fn hash_complex_parts(real: f64, imag: f64) -> i64 {
     let combined = real_hash.wrapping_add(HASH_IMAG.wrapping_mul(imag_hash));
     if combined == -1 { -2 } else { combined }
 }
+
