@@ -101,6 +101,12 @@ pub(super) struct Emitter {
     /// **`global` 声明的名字**（第 114 轮）：本作用域里它们不进 `varnames` ✓，
     /// 存储走 `STORE_GLOBAL` ✓（实测模块层与函数层都是 ✓）。
     pub(super) global_names: Vec<String>,
+    /// **类体本层绑定的名字**（round 44）：类体里 `x = …` 是 class Namespace 项，不是闭包。
+    /// 用于区分 `x` 在类体读取时走 `LOAD_NAME`（类局部，含随后赋值）还是
+    /// `LOAD_LOCALS; LOAD_FROM_DICT_OR_DEREF`（只被方法捕获的自由变量）。
+    pub(super) class_locals: Vec<String>,
+    /// 类体里 `nonlocal` 声明的名字（类作用域里要写回外层 cell，不能落 class Namespace）。
+    pub(super) class_nonlocals: Vec<String>,
     /// **折叠出来的常量**：登记时机在收尾之后，先记下"要回填的 `LOAD_CONST` 实参位置"。
     pub(super) pending: Vec<(usize, Constant)>,
     /// 跳转回填：`(要回填的实参字节位置, 标签号, 该指令占用的码元数)`。

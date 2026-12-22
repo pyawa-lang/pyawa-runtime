@@ -304,6 +304,15 @@ pub fn exec_code_public(
     globals: Option<NonNull<Header>>,
     locals: NonNull<Header>,
 ) -> Result<NonNull<Header>, ExecError> {
+    // SAFETY: 调用方只把 code object 传进来（builtins 的信号派发已判过类型）。
+    let code_ref = unsafe { &*code.as_ptr().cast::<CodeObject>() };
+    let freevars = code_ref.nfreevars();
+    if freevars != 0 {
+        return Err(instance.raise_builtin_error(
+            "TypeError",
+            &format!("code object requires a closure of exactly length {freevars}"),
+        ));
+    }
     execute_code(instance, code, globals, locals)?;
     Ok(instance.retain(instance.singletons().none()))
 }
@@ -316,6 +325,13 @@ pub fn eval_code_public(
     globals: Option<NonNull<Header>>,
     locals: NonNull<Header>,
 ) -> Result<NonNull<Header>, ExecError> {
+    // SAFETY: 调用方只把 code object 传进来（builtins 的信号派发已判过类型）。
+    if unsafe { &*code.as_ptr().cast::<CodeObject>() }.nfreevars() != 0 {
+        return Err(instance.raise_builtin_error(
+            "TypeError",
+            "code object passed to eval() may not contain free variables",
+        ));
+    }
     execute_code(instance, code, globals, locals)?;
     // 结果落在**帧的命名空间**里（模块帧 ＝ `locals` ✓）——先查 `locals`，再兜底 `globals` ✓
     //（`eval(expr)` 的隐式命名空间：globals 是函数的 `__globals__`、locals 是 `f_locals` 快照 ✗

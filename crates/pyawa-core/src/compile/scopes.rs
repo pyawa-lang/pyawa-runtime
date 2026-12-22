@@ -79,6 +79,8 @@ pub(crate) fn compile_class_scope(
             collect_scope_globals(body, &mut names);
             names
         },
+        class_locals: Vec::new(),
+        class_nonlocals: Vec::new(),
             wide_jumps: Vec::new(),
             resolved_jumps: Vec::new(),
             widen_high: Vec::new(),
@@ -157,6 +159,7 @@ pub(crate) fn compile_class_scope(
     // `_localized_month` 就是这么炸的 ✓）。只收内联推导式目标（普通赋值是 `STORE_NAME` ✗、
     // 类体里的 `:=` 也不是 local ✗ —— 见 `symbols::collect_class_locals` 的注释 ✓）。
     crate::compile::symbols::collect_class_locals(&mut emitter, body);
+    crate::compile::symbols::prepare_class_scope(&mut emitter, body);
     // `__classdict__` 的 localsplus 槽：**追加 cell 的第一格** ＝ `varnames` 之后 ✓
     //（cellvars 里只有它 ✓；`appended_cells_before(0) == 0` ✓）。
     let classdict_slot = emitter.unit.varnames.len();
@@ -384,9 +387,15 @@ pub(crate) fn compile_scope(
             // 实测"收集在 A 实例、发存储却在 B 实例"✗（该作用域会被编两趟 ✓）
             // ⇒ 必须在**每个实例**构造处直接扫一遍 ✓。
             let mut names = Vec::new();
-            collect_scope_globals(body, &mut names);
+            if kind == ScopeKind::Module {
+                collect_module_globals(body, &mut names);
+            } else {
+                collect_scope_globals(body, &mut names);
+            }
             names
         },
+        class_locals: Vec::new(),
+        class_nonlocals: Vec::new(),
             wide_jumps: Vec::new(),
             resolved_jumps: Vec::new(),
             widen_high: Vec::new(),
