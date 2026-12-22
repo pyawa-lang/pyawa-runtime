@@ -328,6 +328,24 @@ impl CodeObject {
         self.varnames.get(slot).map(String::as_str)
     }
 
+    /// `co_localsplusnames` 的第 `slot` 项（`varnames` ＋ 非形参 cellvars ＋ freevars）。
+    pub fn localsplus_name(&self, slot: usize) -> Option<&str> {
+        if slot < self.varnames.len() {
+            return self.varnames.get(slot).map(String::as_str);
+        }
+        let mut remaining = slot - self.varnames.len();
+        for cell in &self.cellvars {
+            if self.varnames.iter().any(|name| name == cell) {
+                continue;
+            }
+            if remaining == 0 {
+                return Some(cell.as_str());
+            }
+            remaining -= 1;
+        }
+        self.freevars.get(remaining).map(String::as_str)
+    }
+
     /// `BC-56`：是否收多余位置实参（`CO_VARARGS`，实测 4）。
     pub fn has_varargs(&self) -> bool {
         self.flags & 0x04 != 0
@@ -603,11 +621,13 @@ pub unsafe fn code_getattr(
         }
         // `BC-18` 的两条**方法**（`co_positions()`／`co_lines()`）：交出**绑定方法**
         // 与生成器方法同一套做法（`LOAD_ATTR` 的取方法位会给 `(值, NULL)`）
-        "co_positions" | "co_lines" => {
+        "co_positions" | "co_lines" | "_varname_from_oparg" => {
             let handler: crate::NativeFn = if name == "co_positions" {
                 co_positions_native
-            } else {
+            } else if name == "co_lines" {
                 co_lines_native
+            } else {
+                co_varname_from_oparg_native
             };
             let native = instance.alloc(crate::BuiltinFunctionObject::new(
                 instance.hot_type(HotId::BuiltinFunctionOrMethod)
