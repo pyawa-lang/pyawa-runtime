@@ -314,6 +314,9 @@ pub fn getset_descriptor_get(
         "property_isabstract" => {
             crate::builtin::property::property_isabstract_native(instance, bound, args, kwargs)
         }
+        "property_name" => {
+            crate::builtin::property_meta::property_name_get(instance, bound, args, kwargs)
+        }
         "code" => crate::builtin::function::function_code_native(instance, None, args, kwargs),
         "globals" => crate::builtin::function::function_globals_native(instance, None, args, kwargs),
         // **`type.__dict__` 的类型属性面**（task-13 #d）：`__name__`／`__qualname__`／`__module__`

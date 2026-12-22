@@ -259,6 +259,12 @@ py_object! {
         fset: NonNull<Header>,
         /// `fdel`（同上 ✓）。
         fdel: NonNull<Header>,
+        {
+            /// `__doc__` 在构造时取自 `fget.__doc__`（`property_copy` 的判据）。
+            getter_doc: Cell<bool>,
+            /// `__set_name__` 设置的名字（`None` ⇒ 没有显式名字）。
+            name: RefCell<Option<NonNull<Header>>>,
+        }
     }
 }
 
@@ -283,6 +289,34 @@ impl PropertyObject {
     /// `fdel`（**借用**）。
     pub fn fdel(&self) -> NonNull<Header> {
         self.fdel
+    }
+
+    pub fn set_fget(&mut self, value: NonNull<Header>) {
+        self.fget = value;
+    }
+
+    pub fn set_fset(&mut self, value: NonNull<Header>) {
+        self.fset = value;
+    }
+
+    pub fn set_fdel(&mut self, value: NonNull<Header>) {
+        self.fdel = value;
+    }
+
+    pub fn getter_doc(&self) -> bool {
+        self.getter_doc.get()
+    }
+
+    pub fn set_getter_doc(&self, value: bool) {
+        self.getter_doc.set(value);
+    }
+
+    pub fn name(&self) -> Option<NonNull<Header>> {
+        *self.name.borrow()
+    }
+
+    pub fn set_name(&self, value: Option<NonNull<Header>>) -> Option<NonNull<Header>> {
+        self.name.replace(value)
     }
 }
 
