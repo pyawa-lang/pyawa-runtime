@@ -27,6 +27,8 @@ mod stmt_compound;
 mod stmt_defs;
 #[path = "stmt/stmt_imports.rs"]
 mod stmt_imports;
+#[path = "stmt/stmt_aug_slice.rs"]
+mod stmt_aug_slice;
 #[path = "stmt/stmt_assign.rs"]
 mod stmt_assign;
 #[path = "stmt/stmt_misc.rs"]
