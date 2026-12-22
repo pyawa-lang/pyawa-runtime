@@ -45,6 +45,7 @@ pub unsafe fn float_getattr(
         "__ceil__" => float_ceil_native,
         "__trunc__" => float_trunc_native,
         "__truediv__" => float_truediv_native,
+        "__hash__" => float_hash_native,
         _ => return None,
     };
     let owner = unsafe { NonNull::new_unchecked(ptr) };

@@ -52,7 +52,7 @@ impl Instance {
             (
                 self.hot_type(HotId::Object).expect("object 已登记"),
                 "__hash__",
-                crate::builtin::object::object_hash_native as crate::NativeFn,
+                crate::builtin::object::object_hash_descriptor as crate::NativeFn,
             ),
             // **`object` 那一族 dunder**（第 310 轮）：Lib 里"在类型上取 dunder"最多的就是它们
             // （`grep` 实测：`__new__` 31 次、`__setattr__` 28 次、`__getattribute__` 17 次、
@@ -319,6 +319,11 @@ impl Instance {
             ),
             (
                 self.hot_type(HotId::Float).expect("float 已登记"),
+                "__hash__",
+                crate::builtin::float_methods::float_hash_native as crate::NativeFn,
+            ),
+            (
+                self.hot_type(HotId::Float).expect("float 已登记"),
                 "__floor__",
                 crate::builtin::float::float_floor_descriptor as crate::NativeFn,
             ),
@@ -336,6 +341,11 @@ impl Instance {
                 self.hot_type(HotId::Float).expect("float 已登记"),
                 "__truediv__",
                 crate::builtin::float::float_truediv_descriptor as crate::NativeFn,
+            ),
+            (
+                self.hot_type(HotId::Str).expect("str 已登记"),
+                "strip",
+                crate::builtin::str::str_strip_descriptor as crate::NativeFn,
             ),
             // **`float.__getformat__`**（task-23 ✓）：`test/support/__init__.py:522` **导入期**
             // `float.__getformat__('double')` ✓（静态用法，无接收者 ✓；纯函数真实现 ✓）。

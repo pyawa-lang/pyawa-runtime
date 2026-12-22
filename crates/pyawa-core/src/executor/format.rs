@@ -5,10 +5,9 @@
 //!
 //! * 派发表 `format_method_native` **不搬** ✓（族之间的粘合层 ✓）；
 //! * **`advance_iterator` 已搬到 [`super::iter_advance`]**（它属迭代器协议，不是 format 族）✓；
-//! * 仍在原处的被引用项：`concat_public`、`contains`、`iter_value`、`iterable_item`、`iterable_length`、`normalize_exponent`、`strip_trailing_zeros`、`truthiness` ✓；
+//! * 仍在原处的被引用项：`concat_public`、`contains`、`iter_value`、`iterable_item`、`iterable_length`、`truthiness` ✓；
 //! * `use` 块照抄原文件 ✓（`cargo fix` 随后删多余的 ✓），缺失项由自愈循环补 ✓。
 
-use crate::executor::{normalize_exponent, strip_trailing_zeros};
 use core::cell::Cell;
 use crate::CodeObject;
 use crate::ExceptionObject;
@@ -46,6 +45,7 @@ pub(crate) fn format_wtf8_str(
     if spec.sign.is_some()
         || spec.alternate
         || spec.grouping.is_some()
+        || spec.grouping_fraction.is_some()
         || matches!(spec.align, Some('='))
         || !matches!(spec.ty, None | Some('s'))
     {
@@ -402,6 +402,7 @@ pub(crate) fn float_digits(
     value: NonNull<Header>,
     conversion: char,
     precision: usize,
+    alternate: bool,
 ) -> Result<String, ExecError> {
     let number = instance
         .float_value(value)
@@ -428,31 +429,21 @@ pub(crate) fn float_digits(
     }
     let sign = if number.is_sign_negative() { "-" } else { "" };
     let magnitude = number.abs();
-    let body = match conversion {
-        'f' | 'F' => format!("{magnitude:.precision$}"),
-        'e' | 'E' => normalize_exponent(&format!("{magnitude:.precision$e}"), upper),
-        _ => {
-            // `%g` 的口径：指数 < -4 或 ≥ 精度 ⇒ 走 `e`（精度 −1），否则走 `f`（精度 −1−指数）；
-            // 末尾的零与孤立的小数点**去掉**（除非给了 `#` —— 本层 `#` 的这条支随后补 ✓）
-            let significant = precision.max(1);
-            let exponent = if magnitude == 0.0 {
-                0
-            } else {
-                magnitude.log10().floor() as i32
-            };
-            if exponent < -4 || exponent >= significant as i32 {
-                let text = normalize_exponent(
-                    &format!("{magnitude:.prec$e}", prec = significant - 1),
-                    upper,
-                );
-                strip_trailing_zeros(&text)
-            } else {
-                let decimals = (significant as i32 - 1 - exponent).max(0) as usize;
-                let text = format!("{magnitude:.decimals$}");
-                strip_trailing_zeros(&text)
-            }
-        }
+    let ty = match conversion {
+        'f' => 'f',
+        'F' => 'F',
+        'e' => 'e',
+        'E' => 'E',
+        _ => if upper { 'G' } else { 'g' },
     };
+    let spec = crate::format::Spec {
+        precision: Some(precision),
+        ty: Some(ty),
+        alternate,
+        ..crate::format::Spec::default()
+    };
+    let body = crate::format::format_float(magnitude, &spec)
+        .map_err(|_| instance.raise_builtin_error("ValueError", "Invalid format specifier"))?;
     Ok(format!("{sign}{body}"))
 }
 

@@ -20,6 +20,49 @@ fn float_payload(instance: &Instance, object: NonNull<Header>) -> Option<f64> {
     None
 }
 
+/// `float.__hash__`：有限值走数值哈希；NaN 按对象身份哈希（与 `object.__hash__` 一致）。
+pub(crate) fn float_hash_native(
+    instance: &Instance,
+    bound: Option<NonNull<Header>>,
+    args: &[NonNull<Header>],
+    kwargs: &[(NonNull<Header>, NonNull<Header>)],
+) -> Result<NonNull<Header>, crate::ExecError> {
+    if !kwargs.is_empty() {
+        return Err(instance.raise_builtin_error(
+            "TypeError",
+            "float.__hash__() takes no keyword arguments",
+        ));
+    }
+    let (receiver, rest) = match (bound, args.split_first()) {
+        (Some(receiver), _) => (receiver, args),
+        (None, Some((first, rest))) => (*first, rest),
+        (None, None) => {
+            return Err(instance.raise_builtin_error(
+                "TypeError",
+                "descriptor '__hash__' of 'float' object needs an argument",
+            ))
+        }
+    };
+    if !rest.is_empty() {
+        return Err(instance.raise_builtin_error(
+            "TypeError",
+            &format!("expected 0 arguments, got {}", rest.len()),
+        ));
+    }
+    let Some(value) = float_payload(instance, receiver) else {
+        return Err(instance.raise_builtin_error(
+            "TypeError",
+            "descriptor '__hash__' requires a 'float' object",
+        ));
+    };
+    let hash = if value.is_nan() {
+        crate::builtin::object::hash_object_identity(receiver)
+    } else {
+        crate::executor::hash_double_value(value)
+    };
+    Ok(instance.new_int(hash))
+}
+
 #[derive(Clone, Copy)]
 enum FloatRoundKind {
     Floor,

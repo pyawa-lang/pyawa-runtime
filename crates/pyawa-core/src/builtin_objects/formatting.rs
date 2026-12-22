@@ -65,6 +65,25 @@ pub(crate) fn format_outcome(
             "ValueError",
             &digit_limit_message(max_str_digits),
         )),
+        Err(SpecError::MissingPrecision) => Err(crate::executor::runtime::raise_builtin(
+            instance,
+            "ValueError",
+            "Format specifier missing precision",
+        )),
+        Err(SpecError::MixedGrouping) => Err(crate::executor::runtime::raise_builtin(
+            instance,
+            "ValueError",
+            "Cannot specify both ',' and '_'.",
+        )),
+        Err(SpecError::GroupingWithLocale(character)) => {
+            let message = format!("Cannot specify '{character}' with 'n'.");
+            Err(crate::executor::runtime::raise_builtin(instance, "ValueError", &message))
+        }
+        Err(SpecError::InvalidSpecifier) => Err(crate::executor::runtime::raise_builtin(
+            instance,
+            "ValueError",
+            "Invalid format specifier",
+        )),
         Err(SpecError::NotImplemented) => Err(crate::ExecError::Unsupported {
             opcode: 0,
             what: "这条格式化规格本层还没实现（迷你语言的其余部分）",
