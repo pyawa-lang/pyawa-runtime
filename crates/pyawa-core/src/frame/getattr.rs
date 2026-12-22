@@ -101,6 +101,33 @@ pub unsafe fn frame_getattr(
             }
             None => instance.retain(instance.singletons().none()),
         }),
+        // **`f_lasti`**（round 42）：`inspect` 用它把帧映射到 `co_positions()`。本层的
+        // 指令指针按码元计、f_lasti 按字节计 ⇒ ×2。挂起在 `YIELD_VALUE` 后时 ip 已指向
+        // 下一条指令，故用 ip-1 并夹到位置表内；位置表为空时给 -1（inspect 据此返回四个
+        // None，不会 `islice` 越界）。**注意**：本层位置表包含缓存槽，索引按压缩后的
+        // `co_positions()` 对齐由 inspect 的 `//2` 负责。
+        "f_lasti" => {
+            let lasti = frame
+                .code()
+                .map(|code_header| {
+                    // SAFETY: code 由帧持有，存活。
+                    let code = unsafe {
+                        &*code_header.as_ptr().cast::<crate::CodeObject>()
+                    };
+                    let positions = code.positions().len();
+                    if positions == 0 {
+                        -1
+                    } else {
+                        let index = frame
+                            .instruction_pointer()
+                            .saturating_sub(1)
+                            .min(positions - 1);
+                        (index.saturating_mul(2)) as i64
+                    }
+                })
+                .unwrap_or(-1);
+            Some(instance.new_int(lasti))
+        }
         // **`f_lineno`**：按当前指令的位置表给（取不到给 `0` ✓ —— 本层位置表是可选面 ✓）。
         "f_lineno" => {
             let line = frame.code().and_then(|code_header| {

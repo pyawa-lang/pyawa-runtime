@@ -86,6 +86,8 @@ pub(crate) use helpers::*;
 pub use helpers::{exception_uncaught_text, raise_object_public};
 mod generators;
 pub(crate) use generators::*;
+mod yield_from;
+pub(crate) use yield_from::*;
 mod dispatch;
 pub(crate) use dispatch::*;
 pub use dispatch::{execute, execute_with_jit_runner};

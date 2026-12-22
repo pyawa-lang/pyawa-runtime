@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 hyhpdyr
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use super::*;
+
 pub(super) fn step_get_iter<'a>(instance: &'a Instance, frame: &Owned<'a, Frame>, opcode_number: u8) -> Result<Step<'a>, ExecError> {
                     // 实测：GET_ITER 净 0（弹被迭代对象、压迭代器）；语义全在 `iter_value` 里
                     // （`itertools.islice` 一类走同一处实现 ⇒ 消息与行为不会分叉）
@@ -245,14 +246,45 @@ pub(super) fn step_send<'a>(instance: &'a Instance, frame: &Owned<'a, Frame>, de
                             unsafe { sent.as_ref() }.ty() == instance.singletons().none_type();
                         if sent_is_none {
                             release(instance, sent);
-                            match advance_iterator(instance, receiver, opcode_number)? {
-                                Some(item) => frame.get().push(item)?,
-                                None => {
-                                    // 耗尽：压"迭代器的返回值"——普通迭代器没有返回值，压 `None`
-                                    // （`yield from` 的 `END_SEND` 会把接收者收掉、留下这一格）
-                                    push(instance, frame.get(), instance.singletons().none())?;
-                                    decoder.set_position(target);
+                            let receiver_type = unsafe { receiver.as_ref() }.ty();
+                            if crate::executor::is_iterator_type(instance, receiver_type) {
+                                match advance_iterator(instance, receiver, opcode_number)? {
+                                    Some(item) => frame.get().push(item)?,
+                                    None => {
+                                        // 耗尽：内建迭代器没有 `.value`，压 `None`
+                                        // （`yield from` 的 `END_SEND` 会把接收者收掉、留下这一格）
+                                        push(instance, frame.get(), instance.singletons().none())?;
+                                        decoder.set_position(target);
+                                    }
                                 }
+                                return Ok(Step::Continue);
+                            }
+                            // **自定义迭代器**（round 42）：初始 `send(None)` 按 PEP 380 走
+                            // `next()`；其 `__next__` 抛的 `StopIteration.value` 就是 `yield from`
+                            // 表达式的值（`test_custom_iterator_return`）。内建迭代器的 `.value`
+                            // 恒为 `None`，上面走快路。`__next__` 的其它异常原样上抛。
+                            match crate::executor::iter_advance::call_next_method(
+                                instance,
+                                receiver,
+                                opcode_number,
+                            ) {
+                                Ok(item) => frame.get().push(item)?,
+                                Err(ExecError::Raised { exception }) => {
+                                    // SAFETY: exception 是存活对象。
+                                    let raised = unsafe { exception.get().as_ref() }.ty();
+                                    let stop_iteration = instance
+                                        .hot_type(HotId::StopIteration)
+                                        .expect("StopIteration 已登记");
+                                    if instance.is_subtype(raised, stop_iteration) {
+                                        let value =
+                                            crate::executor::take_stop_iteration_value(instance, exception);
+                                        frame.get().push(value)?;
+                                        decoder.set_position(target);
+                                    } else {
+                                        return Err(ExecError::Raised { exception });
+                                    }
+                                }
+                                Err(other) => return Err(other),
                             }
                             return Ok(Step::Continue);
                         }
@@ -261,7 +293,11 @@ pub(super) fn step_send<'a>(instance: &'a Instance, frame: &Owned<'a, Frame>, de
                         // 就是本次让出值，`StopIteration` 的 `value` 就是 `SEND` 的返回值。
                         // 先前这里一律报 `Unsupported` ✗ —— canonical 循环修好后送非 None 的值
                         // 会真的流到这里（`yield from [1, 2]` 后 `send(5)` ⇒ 参照 `AttributeError`）。
-                        let method = match attribute_optional(instance, receiver, "send") {
+                        let method = match crate::executor::attribute_optional_protocol(
+                            instance,
+                            receiver,
+                            "send",
+                        ) {
                             Ok(Some(method)) => method,
                             Ok(None) => {
                                 let receiver_type = unsafe { receiver.as_ref() }.ty();
@@ -294,19 +330,8 @@ pub(super) fn step_send<'a>(instance: &'a Instance, frame: &Owned<'a, Frame>, de
                                     .expect("StopIteration 已登记");
                                 if instance.is_subtype(raised, stop_iteration) {
                                     // `StopIteration(value)` ⇒ 压 value（没有实参 ⇒ `None`），跳 END_SEND。
-                                    // SAFETY: 类型已确认 ⇒ 载荷是 `ExceptionObject`。
-                                    let exception_object = unsafe {
-                                        &*exception.get().as_ptr().cast::<ExceptionObject>()
-                                    };
-                                    let value = match exception_object.args().first().copied() {
-                                        Some(value) => {
-                                            // SAFETY: 值由异常对象持有；这里新增一份交给帧。
-                                            unsafe { instance.incref_object(value.as_ptr()) };
-                                            value
-                                        }
-                                        None => instance.singletons().none(),
-                                    };
-                                    exception.discard();
+                                    let value =
+                                        crate::executor::take_stop_iteration_value(instance, exception);
                                     frame.get().push(value)?;
                                     decoder.set_position(target);
                                 } else {

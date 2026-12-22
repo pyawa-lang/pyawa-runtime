@@ -6,7 +6,6 @@ use crate::HotId;
 use crate::builtin_objects::{bound_property, PropertyObject, PropertySlot};
 use crate::header::Header;
 use crate::instance::Instance;
-use crate::executor::{attribute_lookup_with_getattr, Attribute};
 use core::ptr::NonNull;
 
 /// `property.__init__(fget=None, fset=None, fdel=None, doc=None)`。
@@ -110,39 +109,6 @@ pub(crate) fn property_init_native(
     Ok(instance.retain(none))
 }
 
-fn attribute_get_full(
-    instance: &Instance,
-    object: NonNull<Header>,
-    name: &str,
-) -> Result<Option<NonNull<Header>>, crate::ExecError> {
-    match attribute_lookup_with_getattr(instance, object, name) {
-        Ok(Attribute::Owned(value)) => Ok(Some(value)),
-        Ok(Attribute::Value(value)) => {
-            instance.retain(value);
-            Ok(Some(value))
-        }
-        Ok(Attribute::Method { function, this }) => {
-            instance.retain(function);
-            instance.retain(this);
-            let method = instance.alloc(crate::builtin_objects::MethodObject::new(
-                instance.hot_type(HotId::Method).expect("method 已登记"),
-                function,
-                this,
-            ));
-            Ok(Some(method.into_raw().cast::<Header>()))
-        }
-        Err(crate::ExecError::Raised { exception }) => {
-            if exception_is(instance, exception.get(), "AttributeError") {
-                exception.discard();
-                Ok(None)
-            } else {
-                Err(crate::ExecError::Raised { exception })
-            }
-        }
-        Err(error) => Err(error),
-    }
-}
-
 fn exception_is(instance: &Instance, exception: NonNull<Header>, name: &str) -> bool {
     instance.type_named(name).is_some_and(|base| {
         instance.is_subtype(instance.type_of(exception), base)
@@ -168,7 +134,7 @@ fn property_initialize(
         }
     }
     if stored_doc.is_none() && fget != none {
-        match attribute_get_full(instance, fget, "__doc__") {
+        match crate::executor::attribute_optional_protocol(instance, fget, "__doc__") {
             Ok(Some(value)) => {
                 if value != none {
                     stored_doc = Some(value);
@@ -302,7 +268,7 @@ fn property_effective_name(
     if fget == none {
         return Ok(None);
     }
-    match attribute_get_full(instance, fget, "__name__") {
+    match crate::executor::attribute_optional_protocol(instance, fget, "__name__") {
         Ok(Some(value)) => Ok(Some(value)),
         Ok(None) => Ok(None),
         Err(crate::ExecError::Raised { exception }) => {

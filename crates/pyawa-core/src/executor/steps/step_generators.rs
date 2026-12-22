@@ -5,7 +5,6 @@
 //!
 //! 从 `execute` 的分派臂**原样搬来**；由 `executor.rs` 的分派按 opcode 组调用。
 
-use crate::HotId;
 use super::*;
 
 pub(super) fn step_generators<'a>(instance: &'a Instance, frame: &Owned<'a, Frame>, code: &CodeObject, instruction: &Instruction, name: &str) -> Result<Step<'a>, ExecError> {
@@ -48,21 +47,16 @@ pub(super) fn step_generators<'a>(instance: &'a Instance, frame: &Owned<'a, Fram
                     // 实测骨架：`YIELD_VALUE` 之后是 `RESUME`／`POP_TOP`。让出时把值栈交给
                     // 帧的恢复点（`BC-47`），并让 ip 指向**下一条**指令——恢复就从那里继续。
                     let value = frame.get().pop(instance)?;
-                    // **A-2b**：标记"挂起于 `yield from`"（`_PyGen_yf` 等价判据）。只在
-                    // **普通同步生成器**、且挂起点值栈 TOS（被委托对象）是生成器时置位；
-                    // `coroutine`／`async_generator` 的 await 循环（oparg 也是 1）不置位 ⇒
-                    // 它们的 throw／close 路径保持原样。
-                    let mut suspended_yield_from = false;
-                    if instruction.oparg == 1 && code.flags() & (0x80 | 0x100 | 0x200) == 0 {
-                        if let Ok(receiver) = frame.get().peek(instance) {
-                            // SAFETY: receiver 在帧值栈上，存活。
-                            let receiver_type = unsafe { receiver.as_ref() }.ty();
-                            if let Some(generator_type) = instance.hot_type(HotId::Generator) {
-                                suspended_yield_from =
-                                    instance.is_subtype(receiver_type, generator_type);
-                            }
-                        }
-                    }
+                    // **A-2b**（round 42 扩到非生成器被委托对象）：标记"挂起于 `yield from`"
+                    // （`_PyGen_yf` 等价判据）。只在**普通同步生成器**、且 `YIELD_VALUE` 的
+                    // oparg 是 1（yield from／await 形态）且挂起点值栈有被委托对象时置位；
+                    // `coroutine`／`async_generator` 的 await 循环不置位 ⇒ 它们的 throw／close
+                    // 路径保持原样。**不再只认生成器接收者**：`yield from range(...)` 这类
+                    // 非生成器同样要让 `gen.throw`／`gen.close` 看见它（PEP 380 的
+                    // `send`／`throw`／`close` 属性探测）。
+                    let suspended_yield_from = instruction.oparg == 1
+                        && code.flags() & (0x80 | 0x100 | 0x200) == 0
+                        && matches!(frame.get().peek(instance), Ok(_));
                     frame.get().set_suspended_yield_from(suspended_yield_from);
                     frame
                         .get()
