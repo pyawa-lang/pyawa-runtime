@@ -225,16 +225,6 @@ RESULT_DISCARD_ALLOWED: tuple[tuple[str, str, str], ...] = (
         '`Utf8Error`（无引用载荷）',
     ),
     (
-        'crates/pyawa-core/src/builtin/float.rs',
-        'Err(_) => {',
-        '`ParseFloatError`（无引用载荷）',
-    ),
-    (
-        'crates/pyawa-core/src/builtin/float.rs',
-        'Err(_) => {',
-        '`ParseFloatError`（无引用载荷）',
-    ),
-    (
         'crates/pyawa-core/src/builtin/int.rs',
         'Err(_) => {',
         '`FromUtf8Error`（无引用载荷）',
@@ -267,7 +257,7 @@ RESULT_DISCARD_ALLOWED: tuple[tuple[str, str, str], ...] = (
 )
 
 #: 白名单**高水位**（只许缩）：条目数超过它就是"棘轮倒转"⇒ 红。当前值＝首次登记数。
-RESULT_DISCARD_ALLOWED_MAX = 18
+RESULT_DISCARD_ALLOWED_MAX = 16
 
 
 TABLE_SEPARATOR = re.compile(r"^\|[\s:|-]+\|$")

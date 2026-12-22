@@ -317,6 +317,26 @@ impl Instance {
                 "__add__",
                 crate::executor::arithmetic::int_add_descriptor as crate::NativeFn,
             ),
+            (
+                self.hot_type(HotId::Float).expect("float 已登记"),
+                "__floor__",
+                crate::builtin::float::float_floor_descriptor as crate::NativeFn,
+            ),
+            (
+                self.hot_type(HotId::Float).expect("float 已登记"),
+                "__ceil__",
+                crate::builtin::float::float_ceil_descriptor as crate::NativeFn,
+            ),
+            (
+                self.hot_type(HotId::Float).expect("float 已登记"),
+                "__trunc__",
+                crate::builtin::float::float_trunc_descriptor as crate::NativeFn,
+            ),
+            (
+                self.hot_type(HotId::Float).expect("float 已登记"),
+                "__truediv__",
+                crate::builtin::float::float_truediv_descriptor as crate::NativeFn,
+            ),
             // **`float.__getformat__`**（task-23 ✓）：`test/support/__init__.py:522` **导入期**
             // `float.__getformat__('double')` ✓（静态用法，无接收者 ✓；纯函数真实现 ✓）。
             (
