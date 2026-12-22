@@ -403,10 +403,8 @@ pub(crate) fn str_find_native(
     Ok(instance.new_int(found))
 }
 
-/// `str.isprintable()` ✓：空串 ⇒ `True` ✓；每个字符都"可打印"（**不是**控制／分隔／格式类 ✓）⇒ `True` ✓。
-///
-/// **如实登记的偏差** ✗：按 Rust 的 `char::is_control` 与 `char::is_whitespace` 之外全算可打印 ✓
-/// —— 与参照的 `Unicode` 口径大致同 ✓，个别字符（如 `\u{2028}` ✓）可能与参照不同 ✓。
+/// `str.isprintable()`：空串 ⇒ `True`；每个字符按生成的 Unicode 不可打印区段表判定
+/// （Cc／Cf／Cs／Co／Cn／Zl／Zp／Zs，空格 U+0020 例外；孤立代理由 WTF-8 码点判为非可打印）。
 pub(crate) fn str_isprintable_native(
     instance: &Instance,
     bound: Option<NonNull<Header>>,
@@ -414,9 +412,24 @@ pub(crate) fn str_isprintable_native(
     _kwargs: &[(NonNull<Header>, NonNull<Header>)],
 ) -> Result<NonNull<Header>, crate::ExecError> {
     let text = bound_text(instance, bound)?;
+    if let Some(this) = bound {
+        if instance.is_str_object(this) && instance.text_of(this).is_none() {
+            if let Some(bytes) = instance.str_wtf8_bytes(this) {
+                let printable = crate::wtf8::code_points(bytes).all(|point| {
+                    matches!(
+                        point,
+                        Ok(code_point)
+                            if !crate::wtf8::is_surrogate(code_point)
+                                && crate::unicode_printable::is_printable(code_point)
+                    )
+                });
+                return Ok(instance.new_bool(printable));
+            }
+        }
+    }
     let printable = text
         .chars()
-        .all(|ch| !ch.is_control() && (ch == ' ' || !ch.is_whitespace()));
+        .all(|character| crate::unicode_printable::is_printable(character as u32));
     Ok(instance.new_bool(printable))
 }
 

@@ -26,6 +26,10 @@
 
 use crate::bigint::BigInt;
 
+/// Rust `format!` 的动态精度在 `usize > u16::MAX` 时会 panic（`Argument::from_usize`）；超过就
+/// 先按这个上限格式化，再把多出的位补零（double 的精确十进制有效位远小于 65535）。
+const FLOAT_PRECISION_CAP: usize = u16::MAX as usize;
+
 /// 解析后的格式规格。
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Spec {
@@ -591,7 +595,11 @@ pub fn format_float(value: f64, spec: &Spec) -> Result<String, SpecError> {
         }
         Some('f') | Some('F') => {
             let digits = precision.unwrap_or(6);
-            let mut text = format!("{value:.digits$}");
+            let safe = digits.min(FLOAT_PRECISION_CAP);
+            let mut text = format!("{value:.safe$}");
+            if digits > safe {
+                text.push_str(&"0".repeat(digits - safe));
+            }
             if spec.alternate && !text.contains('.') {
                 text.push('.');
             }
@@ -599,7 +607,13 @@ pub fn format_float(value: f64, spec: &Spec) -> Result<String, SpecError> {
         }
         Some('e') | Some('E') => {
             let digits = precision.unwrap_or(6);
-            let mut text = format!("{value:.digits$e}");
+            let safe = digits.min(FLOAT_PRECISION_CAP);
+            let mut text = format!("{value:.safe$e}");
+            if digits > safe {
+                if let Some(index) = text.find(['e', 'E']) {
+                    text.insert_str(index, &"0".repeat(digits - safe));
+                }
+            }
             if spec.alternate && !text.contains('.') {
                 if let Some(index) = text.find(['e', 'E']) {
                     text.insert(index, '.');
@@ -622,7 +636,11 @@ pub fn format_float(value: f64, spec: &Spec) -> Result<String, SpecError> {
         }
         Some('%') => {
             let digits = precision.unwrap_or(6);
-            let text = format!("{:.digits$}", value * 100.0);
+            let safe = digits.min(FLOAT_PRECISION_CAP);
+            let mut text = format!("{:.safe$}", value * 100.0);
+            if digits > safe {
+                text.push_str(&"0".repeat(digits - safe));
+            }
             suffix.push('%');
             text
         }
@@ -670,15 +688,19 @@ fn format_general_precision(
     no_type: bool,
 ) -> String {
     let digits = precision.max(1);
-    let scientific = format!("{value:.*e}", digits - 1);
+    let capped = digits.min(FLOAT_PRECISION_CAP);
+    let scientific = format!("{value:.*e}", capped - 1);
     let (mantissa, exponent_text_part) = scientific.split_once('e').expect("科学计数法带 e");
     let exponent: i32 = exponent_text_part.parse().expect("指数是整数");
-    let threshold = if no_type { digits as i32 - 1 } else { digits as i32 };
-    if exponent < -4 || exponent >= threshold {
+    let threshold = if no_type { digits as i64 - 1 } else { digits as i64 };
+    if (exponent as i64) < -4 || (exponent as i64) >= threshold {
         let mut mantissa = mantissa.to_owned();
         if alternate {
             if !mantissa.contains('.') {
                 mantissa.push('.');
+            }
+            if digits > capped {
+                mantissa.push_str(&"0".repeat(digits - capped));
             }
         } else {
             mantissa = trim_fraction_zeros(&mantissa);
@@ -688,11 +710,15 @@ fn format_general_precision(
         }
         exponent_text(&format!("{mantissa}e{exponent}"), upper)
     } else {
-        let decimals = (digits as i32 - 1 - exponent).max(0) as usize;
-        let mut text = format!("{value:.decimals$}");
+        let decimals = (digits as i64 - 1 - exponent as i64).max(0) as usize;
+        let safe_decimals = decimals.min(FLOAT_PRECISION_CAP);
+        let mut text = format!("{value:.safe_decimals$}");
         if alternate {
             if !text.contains('.') {
                 text.push('.');
+            }
+            if decimals > safe_decimals {
+                text.push_str(&"0".repeat(decimals - safe_decimals));
             }
         } else {
             text = trim_fraction_zeros(&text);

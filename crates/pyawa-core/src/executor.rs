@@ -83,6 +83,8 @@ pub(crate) use outcome::*;
 pub use outcome::{ExecOutcome, ExecError, truthiness_public, unary_public};
 mod helpers;
 pub(crate) use helpers::*;
+mod percent_bytes;
+pub(crate) use percent_bytes::*;
 pub use helpers::{exception_uncaught_text, raise_object_public};
 mod generators;
 pub(crate) use generators::*;
