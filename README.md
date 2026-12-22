@@ -20,8 +20,8 @@ SPDX-License-Identifier: MIT OR Apache-2.0
   `tools/measure_footprint.py` 实测（release）VM 引导 **48 µs**、宿主整程 **1.05 ms**、峰值 RSS
   **3.4 MB**，数值与口径的唯一出处是 `docs/DESIGN.md` 的"Pyawa（M1 最小内核）实测基线"
 - **M2**（核心语义，`docs/PLAN-milestones.md` §6）：判据是"对拍 harness 在 `MS-13` 的语料上**无新差异**"。
-  实测（`cargo test -p pyawa-abi --test conformance`）：**440/440 通过 · 0 已知差异 · 0 新差异**；
-  `MS-8` 的比对项**齐**（退出码／stdout／stderr／未捕获异常 ＋ 探针）；`MS-12` 自检 **440/440**；
+  实测（`cargo test -p pyawa-abi --test conformance`）：**441/441 通过 · 0 已知差异 · 0 新差异**；
+  `MS-8` 的比对项**齐**（退出码／stdout／stderr／未捕获异常 ＋ 探针）；`MS-12` 自检 **441/441**；
   `MS-13` 的语料下限**逐面满足**（可执行判据 `tools/check_corpus_floor.py`）；`MS-25` 连跑三次数值一致。
   在册已知差异 9 条（`DIV-1`／`DIV-2`／`DIV-8`／`DIV-10`…`DIV-15`）**全属 `MS-19` 的合法类**，且当前**无语料命中**
 - **M4**（类型系统，`docs/PLAN-milestones.md` §6）：扩展模式（`.pyawa`）的渐进类型 **A 批（类型链）**——
@@ -42,8 +42,8 @@ SPDX-License-Identifier: MIT OR Apache-2.0
   `T-CP-10` 不含无 timeout 的阻塞 `recv/send` 与 Python 层 `KeyboardInterrupt` 投递；`AB-43` 消费方有界读取待做；
   `dup/dup2` 到 0/1/2 未接；C 面 `_codecs_hk`／iso2022／gb18030／hz 未做（台账卷 05 的 round 12–13 节）
 - **M6**（兼容性验收，`docs/PLAN-milestones.md` §6）：判据 **`MS-14` 报告可发布、新差异为零**——
-  `cargo test -p pyawa-abi --test conformance` 实测（参照 Python 3.14.4）：**440/440 通过 · 已知差异 0 · 新差异 0**，
-  四要素齐，`PYAWA_DANGLING=1` 双档均绿；语料 **440** 条与在册差异 **9** 条（`DIV-1`／`DIV-2`／`DIV-8`／`DIV-10`…`DIV-15`）未变。
+  `cargo test -p pyawa-abi --test conformance` 实测（参照 Python 3.14.4）：**441/441 通过 · 已知差异 0 · 新差异 0**，
+  四要素齐，`PYAWA_DANGLING=1` 双档均绿；语料 **441** 条与在册差异 **9** 条（`DIV-1`／`DIV-2`／`DIV-8`／`DIV-10`…`DIV-15`）未变。
   `MS-19` 判据补充（合法 Python 被拒必须修）随 `P3-38` surrogate epic 收口：`Lib/test` 体检 **语法错 0／可编译 397/397＝100%**，
   `import test.support.os_helper` 通过、`multibytecodec_support.py` 同步且可导入，`\ud800` 字面量／PEP 383
   `surrogateescape`·`surrogatepass`／fs 路径·argv·readlink·输出边界均落地；判据① **508/628＝80.9%**、

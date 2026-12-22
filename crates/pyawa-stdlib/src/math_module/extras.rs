@@ -102,31 +102,7 @@ pub(crate) fn erfc_native(
         ));
     };
     let number = real_argument(instance, *value)?;
-    Ok(instance.new_float(erfc_approx(number)))
-}
-
-/// `erfc(x)` 的有理逼近（A&S 7.1.26；`|误差| < 1.5e-7`）。
-pub(crate) fn erfc_approx(x: f64) -> f64 {
-    if x.is_nan() {
-        return f64::NAN;
-    }
-    let z = x.abs();
-    let t = 1.0 / (1.0 + 0.5 * z);
-    let poly = -z * z - 1.26551223
-        + t * (1.00002368
-            + t * (0.37409196
-                + t * (0.09678418
-                    + t * (-0.18628806
-                        + t * (0.27886807
-                            + t * (-1.13520398
-                                + t * (1.48851587
-                                    + t * (-0.82215223 + t * 0.17087277))))))));
-    let value = t * poly.exp();
-    if x < 0.0 {
-        2.0 - value
-    } else {
-        value
-    }
+    Ok(instance.new_float(erfc_value(number)))
 }
 
 /// **`math.sumprod(p, q)`**（第 406 轮 ✓，3.12+）：`Σ p[i]*q[i]`；长度不等 ⇒
