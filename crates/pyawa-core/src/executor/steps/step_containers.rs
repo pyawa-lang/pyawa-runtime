@@ -71,6 +71,103 @@ fn not_iterable_type_name(
 }
 
 
+/// 把 `iter()`／序列迭代器失败时的 TypeError 归一成 `UNPACK_*` 的参照报文。
+fn normalize_unpack_iter_error(
+    instance: &Instance,
+    raw: NonNull<Header>,
+    error: ExecError,
+) -> ExecError {
+    match not_iterable_type_name(instance, raw, &error) {
+        Some(type_name) => instance.raise_builtin_error(
+            "TypeError",
+            &format!("cannot unpack non-iterable {type_name} object"),
+        ),
+        None => error,
+    }
+}
+
+/// **`UNPACK_SEQUENCE <expected>` 的取值**（round 47）：
+/// - 精确 `tuple`／`list`／`dict` 走已知长度快路：失配报文带 `, got N`（与参照一致）；
+/// - 其余对象走迭代器协议，**至多取 `expected + 1` 项**：自定义 `__getitem__` 永不耗尽时
+///   不再把整个迭代器吞完／死循环，`next(it)` 的游标也与参照一致；"太多"报文不带 `got`
+///   （参照实测：集合／字符串／自定义序列／迭代器都不带）。
+fn unpack_sequence_expected(
+    instance: &Instance,
+    raw: NonNull<Header>,
+    expected: usize,
+    opcode_number: u8,
+) -> Result<Vec<NonNull<Header>>, ExecError> {
+    // SAFETY: raw 是调用方保证存活的取值。
+    let ty = unsafe { raw.as_ref() }.ty();
+    let known_length = ty == instance.hot_type(HotId::Tuple).expect("tuple 已登记")
+        || ty == instance.hot_type(HotId::List).expect("list 已登记")
+        || ty == instance.hot_type(HotId::Dict).expect("dict 已登记");
+    if known_length {
+        let items = sequence_items(instance, raw, opcode_number)
+            .map_err(|error| normalize_unpack_iter_error(instance, raw, error))?;
+        let actual = items.len();
+        if actual != expected {
+            for item in items {
+                release(instance, item);
+            }
+            let message = if actual < expected {
+                format!("not enough values to unpack (expected {expected}, got {actual})")
+            } else {
+                format!("too many values to unpack (expected {expected}, got {actual})")
+            };
+            return Err(instance.raise_builtin_error("ValueError", &message));
+        }
+        return Ok(items);
+    }
+    let iterator = match instance.iter_object(raw) {
+        Ok(iterator) => iterator,
+        Err(error) => return Err(normalize_unpack_iter_error(instance, raw, error)),
+    };
+    let mut items = Vec::with_capacity(expected.min(1024));
+    let mut failure: Option<ExecError> = None;
+    for _ in 0..expected {
+        match instance.advance_iterator(iterator) {
+            Ok(Some(item)) => items.push(item),
+            Ok(None) => {
+                failure = Some(instance.raise_builtin_error(
+                    "ValueError",
+                    &format!(
+                        "not enough values to unpack (expected {expected}, got {})",
+                        items.len()
+                    ),
+                ));
+                break;
+            }
+            Err(error) => {
+                failure = Some(error);
+                break;
+            }
+        }
+    }
+    if failure.is_none() {
+        match instance.advance_iterator(iterator) {
+            Ok(Some(extra)) => {
+                release(instance, extra);
+                failure = Some(instance.raise_builtin_error(
+                    "ValueError",
+                    &format!("too many values to unpack (expected {expected})"),
+                ));
+            }
+            Ok(None) => {}
+            Err(error) => failure = Some(error),
+        }
+    }
+    instance.release(iterator);
+    if let Some(error) = failure {
+        for item in items {
+            release(instance, item);
+        }
+        return Err(error);
+    }
+    Ok(items)
+}
+
+
 pub(super) fn step_containers<'a>(instance: &'a Instance, frame: &Owned<'a, Frame>, code: &CodeObject, oparg: usize, opcode_number: u8, name: &str) -> Result<Step<'a>, ExecError> {
     match name {
                 "BUILD_TUPLE" | "BUILD_LIST" | "BUILD_SET" => {
@@ -253,46 +350,34 @@ pub(super) fn step_containers<'a>(instance: &'a Instance, frame: &Owned<'a, Fram
                         let tn = unsafe { (&*raw.as_ptr()).ty().as_ref() }.name().to_owned();
                         eprintln!("[unpack_site] opcode={opcode_number} raw_type={tn} site={}", instance.current_site());
                     }
-                    let items = match sequence_items(instance, raw, opcode_number) {
-                        Ok(items) => items,
-                        Err(error) => {
-                            // **解包对"不是可迭代"用另一句** ✓（round 62）：
-                            // `cannot unpack non-iterable int object`（参照原文 ✓）。
-                            let converted = not_iterable_type_name(instance, raw, &error).map(
-                                |type_name| {
-                                    let message =
-                                        format!("cannot unpack non-iterable {type_name} object");
-                                    instance.raise_builtin_error("TypeError", &message)
-                                },
-                            );
-                            release(instance, raw);
-                            return Err(converted.unwrap_or(error));
-                        }
-                    };
-                    release(instance, raw);
-
                     if name == "UNPACK_SEQUENCE" {
-                        if items.len() != oparg {
-                            for item in items.iter().copied() {
-                                release(instance, item);
+                        let items = match unpack_sequence_expected(
+                            instance,
+                            raw,
+                            oparg,
+                            opcode_number,
+                        ) {
+                            Ok(items) => items,
+                            Err(error) => {
+                                release(instance, raw);
+                                return Err(error);
                             }
-                            let message = if items.len() < oparg {
-                                format!(
-                                    "not enough values to unpack (expected {oparg}, got {})",
-                                    items.len()
-                                )
-                            } else {
-                                format!(
-                                    "too many values to unpack (expected {oparg})"
-                                )
-                            };
-                            return Err(raise_builtin(instance, "ValueError", &message));
-                        }
+                        };
+                        release(instance, raw);
                         // 参照实现把元素**从右往左**压栈 ⇒ 最左边的目标拿到 TOS
                         for item in items.into_iter().rev() {
                             frame.get().push(item)?;
                         }
                     } else {
+                        let items = match sequence_items(instance, raw, opcode_number) {
+                            Ok(items) => items,
+                            Err(error) => {
+                                let error = normalize_unpack_iter_error(instance, raw, error);
+                                release(instance, raw);
+                                return Err(error);
+                            }
+                        };
+                        release(instance, raw);
                         // BC-38：UNPACK_EX 的 oparg ＝ 前者个数 ｜ 后者个数 << 8
                         let before = oparg & 0xFF;
                         let after = oparg >> 8;

@@ -249,6 +249,12 @@ impl Emitter {
                         // `*a, b, c = a, b, *c` 实测：三个变量纹丝不动 ✓）。带 `*` 的元组显示
                         // 求值后长度**不固定** ⇒ 必须走普通路径（构建值 ＋ `UNPACK_EX`）✓。
                         chain.is_empty()
+                            // **空目标不窥孔**（round 47）：`() = ()`／`[] = ()` 的
+                            // `items.len() == targets.len() == 0` 会让这里发 `SWAP 0`，
+                            // 但 RHS 的常量元组已被折成 `LOAD_CONST ()`（栈上没有可 SWAP 的值）
+                            // ⇒ 运行时 `StackUnderflow`。空目标改走值 + `UNPACK_SEQUENCE 0`
+                            //（参照 `dis`：`LOAD_CONST (); UNPACK_SEQUENCE 0`）。
+                            && !targets.is_empty()
                             && items.len() == targets.len()
                             && targets.len() <= 3
                             && !items.iter().any(|item| matches!(item, Expression::Starred(..)))
