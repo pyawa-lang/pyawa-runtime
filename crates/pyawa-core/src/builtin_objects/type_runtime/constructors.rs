@@ -344,9 +344,8 @@ pub fn super_new(
 }
 
 
-/// **调用栈**（第 617 轮 ✓）：`CurrentFrameGuard` 装帧/卸帧时各维护一次 ✓ ⇒ `sys._getframemodulename(depth)`
-/// 能回到**调用者**那一帧 ✓。为什么需要它 ✗：`Lib/collections/__init__.py:519-527` 的 `namedtuple` 先试
-/// `_sys._getframemodulename(1)` ✓、失败才走 `_getframe(1).f_globals` ✓ —— 而我们的帧**没有** `f_globals` ✗。
+/// 执行中帧的侧车栈：`CurrentFrameGuard` 装帧/卸帧时各维护一次。`sys._getframemodulename`
+/// 现在沿 `current_frame()`／`f_back` 查；这侧车栈保留给「帧是否正在执行」的判定（`frame.clear` 等）。
 pub(crate) static FRAME_STACK: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
 
 pub(crate) fn push_frame(frame: NonNull<Header>) {
@@ -359,13 +358,6 @@ pub(crate) fn pop_frame() {
     if let Ok(mut stack) = FRAME_STACK.lock() {
         stack.pop();
     }
-}
-
-/// 取"当前正在跑的帧"下面第 `depth` 层的那一帧 ✓（`depth == 0` ⇒ 自己 ✓）。
-pub(crate) fn frame_at_depth(depth: usize) -> Option<NonNull<Header>> {
-    let stack = FRAME_STACK.lock().ok()?;
-    let index = stack.len().checked_sub(1 + depth)?;
-    NonNull::new(stack[index] as *mut Header)
 }
 
 /// **`sys._getframemodulename([depth])`** ✓（第 617 轮）：给**那一帧**的模块名 ✓（拿不到 ⇒ `None` ✓，
@@ -381,9 +373,17 @@ pub fn getframemodulename_native(
         None => 0,
     };
     let depth = usize::try_from(depth).unwrap_or(usize::MAX);
-    let Some(frame) = frame_at_depth(depth) else {
+    let Some(mut frame) = instance.current_frame() else {
         return Ok(instance.retain(instance.singletons().none()));
     };
+    for _ in 0..depth {
+        // SAFETY: frame 是当前帧／f_back 链持有的帧，存活。
+        let frame_ref = unsafe { &*frame.as_ptr().cast::<crate::frame::Frame>() };
+        match frame_ref.f_back() {
+            Some(parent) => frame = parent,
+            None => return Ok(instance.retain(instance.singletons().none())),
+        }
+    }
     // SAFETY: frame 在调用栈里，存活。
     let frame_ref = unsafe { &*frame.as_ptr().cast::<crate::frame::Frame>() };
     let namespace = frame_ref
