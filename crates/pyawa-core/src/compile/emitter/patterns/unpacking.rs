@@ -24,12 +24,18 @@ impl Emitter {
         if emit_unpack {
             if starred.is_empty() {
                 let count = targets.len();
-                if count > 255 {
+                // **round 47**：`UNPACK_SEQUENCE` 的 oparg 超过 255 时用 `EXTENDED_ARG` 前缀
+                //（与 `UNPACK_EX`／参照同形；`test_unpack.test_extended_oparg_not_ignored`
+                // 的 400 项目标正需要这一条）。超过 16 位仍如实报未接线。
+                if count > 0xFFFF {
                     return Err(CompileError::Unsupported(
-                        "元组解包目标多于 255 个：`EXTENDED_ARG` 随后补（如实报未接线 ✓）".to_owned(),
+                        "元组解包目标多于 65535 个：`EXTENDED_ARG` 多字节前缀未接线".to_owned(),
                     ));
                 }
-                self.emit_indexed(target_span, "UNPACK_SEQUENCE", count);
+                if count > 255 {
+                    self.emit_named(target_span, "EXTENDED_ARG", (count >> 8) as u8);
+                }
+                self.emit_named(target_span, "UNPACK_SEQUENCE", (count & 0xFF) as u8);
             } else {
                 if starred.len() != 1 {
                     // 参照原文（round 62）：多个星号目标 ⇒ SyntaxError ✓。
