@@ -90,7 +90,11 @@ pub(crate) fn parse_statement_def(lexed: &Lexed, cursor: &mut usize, depth: usiz
                         // `/`：把**它前面**那些位置形参标成"仅位置"
                         Some(Lexeme::Slash) => {
                             *cursor += 1;
-                            if after_star || parameters.iter().any(|item| item.posonly) {
+                            if after_star
+                                || parameters.is_empty()
+                                || parameters.iter().any(|item| item.posonly)
+                                || varkw.is_some()
+                            {
                                 return Err(CompileError::Syntax(
                                     "`/` 只能出现在位置形参之后、且只能出现一次".to_owned(),
                                 ));
@@ -174,38 +178,15 @@ pub(crate) fn parse_statement_def(lexed: &Lexed, cursor: &mut usize, depth: usiz
                         }
                     }
                 }
-                // **形参表语法校验**（round 111；官方 `test_keywordonlyarg` 的 8 条 SyntaxError 钉住）：
-                // ① 裸 `*` 后面必须至少有一个仅关键字形参（`def f(p, *):` ✗）；
-                // ② 形参名不得重复（位置／仅位置／仅关键字／`*args`／`**kw` 统一编号）；
-                // ③ `None`／`True`／`False` 不能当形参名（参照是 `SyntaxError: invalid syntax`）。
-                if bare_star && kwonly.is_empty() {
-                    return Err(CompileError::Syntax(
-                        "named arguments must follow bare *".to_owned(),
-                    ));
-                }
-                {
-                    let mut seen: Vec<&str> = Vec::new();
-                    let mut all_names: Vec<&str> =
-                        parameters.iter().map(|item| item.name.as_str()).collect();
-                    all_names.extend(kwonly.iter().map(|item| item.name.as_str()));
-                    if let Some(name) = varargs.as_deref() {
-                        all_names.push(name);
-                    }
-                    if let Some(name) = varkw.as_deref() {
-                        all_names.push(name);
-                    }
-                    for name in all_names {
-                        if matches!(name, "None" | "True" | "False") {
-                            return Err(CompileError::Syntax("invalid syntax".to_owned()));
-                        }
-                        if seen.contains(&name) {
-                            return Err(CompileError::Syntax(format!(
-                                "duplicate argument '{name}' in function definition"
-                            )));
-                        }
-                        seen.push(name);
-                    }
-                }
+                // **形参表语法校验**（round 111；官方 `test_keywordonlyarg` 的 8 条 SyntaxError 钉住；
+                // 默认值次序与 `/` 规则见 `validate_parameters`）。
+                validate_parameters(
+                    &parameters,
+                    &kwonly,
+                    varargs.as_deref(),
+                    varkw.as_deref(),
+                    bare_star,
+                )?;
                 // 返回注解：`-> 类型`
                 let mut returns_span = None;
                 let returns = if tokens.get(*cursor) == Some(&Lexeme::Arrow) {

@@ -108,6 +108,7 @@ opcode_surface.py	python	a,b,c,d,e,f,g,h	-	-
 slots_write_guard.py	python	a,b,c,e,f	-	-
 exception_protocol_surface.py	python	a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p	-	-
 source_encoding_bytes.py	python	a,b,c,d,e,f	-	-
+positional_only_surface.py	python	a,b,c,d,e,f	-	-
 class_with_object.py	python	-	-	-
 rust_modules_import.py	python	-	-	-
 errno_module.py	python	-	-	-

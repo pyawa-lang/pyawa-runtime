@@ -560,6 +560,29 @@ pub(crate) fn bind_arguments(
         } else {
             None
         };
+    // **仅位置形参作为关键字传入**：要在动其它关键字之前先把**全部**命中的名字收集起来
+    // （参照的报文按形参顺序列出，如 `'a, b'`）。
+    if !code.has_varkeywords() {
+        let names = positional_only_keyword_names(
+            instance,
+            code,
+            &kwargs,
+            argcount,
+            slot_index.as_ref(),
+            opcode,
+        );
+        if !names.is_empty() {
+            let message = message_positional_only(code.qualname(), &names);
+            for (key, value) in kwargs {
+                release(instance, key);
+                release(instance, value);
+            }
+            for slot in locals.iter_mut().filter_map(Option::take) {
+                release(instance, slot);
+            }
+            return Err(raise_builtin(instance, "TypeError", &message));
+        }
+    }
     // **位置实参被跳过的起手**：位置匹配要跳过仅位置形参之后的……（原逻辑不变 ✓）
     let mut collected: Vec<(NonNull<Header>, NonNull<Header>)> = Vec::new();
     for (name, value) in kwargs {
@@ -605,7 +628,7 @@ pub(crate) fn bind_arguments(
                     Err(raise_builtin(
                         instance,
                         "TypeError",
-                        &message_positional_only(code.name(), std::slice::from_ref(&text)),
+                        &message_positional_only(code.qualname(), std::slice::from_ref(&text)),
                     ))
                 }
             } else if locals[slot].is_some() {

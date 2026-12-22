@@ -295,6 +295,43 @@ pub(crate) unsafe fn co_positions_native(
     Ok(iterator_over(instance, list))
 }
 
+/// `_varname_from_oparg(slot)`：把 localsplus 槽号翻成名字（`dis` 的 `ArgResolver` 要它）。
+pub(crate) unsafe fn co_varname_from_oparg_native(
+    instance: &Instance,
+    bound: Option<NonNull<Header>>,
+    args: &[NonNull<Header>],
+    kwargs: &[(NonNull<Header>, NonNull<Header>)],
+) -> Result<NonNull<Header>, crate::ExecError> {
+    if !kwargs.is_empty() {
+        return Err(instance.raise_builtin_error(
+            "TypeError",
+            "code._varname_from_oparg() takes no keyword arguments",
+        ));
+    }
+    let Some(value) = args.first().copied() else {
+        return Err(instance.raise_builtin_error(
+            "TypeError",
+            "code._varname_from_oparg() missing required argument 'index' (pos 1)",
+        ));
+    };
+    let Some(index) = instance.index_value(value)? else {
+        return Err(instance.raise_builtin_error(
+            "TypeError",
+            "code._varname_from_oparg() index must be an integer",
+        ));
+    };
+    let code = bound.expect("_varname_from_oparg 是绑定方法，必须有 self");
+    // SAFETY: 槽位契约保证这是本实例里存活的 code object。
+    let object = unsafe { &*code.as_ptr().cast::<CodeObject>() };
+    if index < 0 {
+        return Err(instance.raise_builtin_error("IndexError", "tuple index out of range"));
+    }
+    match object.localsplus_name(index as usize) {
+        Some(name) => Ok(instance.new_str(name)),
+        None => Err(instance.raise_builtin_error("IndexError", "tuple index out of range")),
+    }
+}
+
 /// `co_lines()`：交出**迭代器**，逐段给 `(起始字节偏移, 结束字节偏移, 行号)`。
 ///
 /// 分段口径实测：**相邻且行首行相同的指令合为一段**，最后一段的结束是**整个代码段的字节长度**
