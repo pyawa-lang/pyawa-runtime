@@ -103,6 +103,7 @@ float_format_grammar.py	python	a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p,q,r,s,t,u,v,w,x,y
 float_construct_protocol.py	python	a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p,q,r,s,t,u,v,w,x,y,z,aa,ab	-	-
 complex_pow_array.py	python	a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p,q,r,s,t,u,v,w,x,y,z	-	-
 frame_module_name.py	python	a,b,c,d,e	-	-
+stopiteration_traceback.py	python	a,b	-	-
 class_with_object.py	python	-	-	-
 rust_modules_import.py	python	-	-	-
 errno_module.py	python	-	-	-
