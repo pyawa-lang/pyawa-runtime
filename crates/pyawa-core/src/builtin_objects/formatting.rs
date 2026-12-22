@@ -65,6 +65,11 @@ pub(crate) fn format_outcome(
             "ValueError",
             &digit_limit_message(max_str_digits),
         )),
+        Err(SpecError::TooManyDigits) => Err(crate::executor::runtime::raise_builtin(
+            instance,
+            "ValueError",
+            "Too many decimal digits in format string",
+        )),
         Err(SpecError::MissingPrecision) => Err(crate::executor::runtime::raise_builtin(
             instance,
             "ValueError",

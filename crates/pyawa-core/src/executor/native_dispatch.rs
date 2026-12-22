@@ -28,8 +28,8 @@ impl crate::frame::NativePlan {
         parent: &mut FrameSlot<'_>,
         raw: NonNull<Header>,
     ) -> crate::frame::NativeStep {
-        let states = match self {
-            crate::frame::NativePlan::Repr(states) => states,
+        let (states, ascii) = match self {
+            crate::frame::NativePlan::Repr(states, ascii) => (states, ascii),
             crate::frame::NativePlan::Sort(job) => {
                 // 子帧返回 `right < left` 的 bool（或 NotImplemented ⇒ 有限回退到 order_of）。
                 let pending = job
@@ -184,6 +184,11 @@ impl crate::frame::NativePlan {
             ) {
                 Ok(crate::builtin_objects::repr_worklist::ReprContinuation::Done(done)) => {
                     parent.frame.get().finish_suspension(instance);
+                    let done = if ascii {
+                        crate::executor::protocol::escape_non_ascii(&done)
+                    } else {
+                        done
+                    };
                     return crate::frame::NativeStep::Done(instance.new_str(&done));
                 }
                 Ok(crate::builtin_objects::repr_worklist::ReprContinuation::NeedChild {
@@ -194,7 +199,7 @@ impl crate::frame::NativePlan {
                     parent
                         .frame
                         .get()
-                        .set_native_plan(crate::frame::NativePlan::Repr(next));
+                        .set_native_plan(crate::frame::NativePlan::Repr(next, ascii));
                     parent
                         .frame
                         .get()
@@ -245,7 +250,7 @@ impl crate::frame::NativePlan {
                                 .take_native_plan()
                                 .expect("刚存过");
                             states = match plan {
-                                crate::frame::NativePlan::Repr(states) => states,
+                                crate::frame::NativePlan::Repr(states, _) => states,
                                 crate::frame::NativePlan::Key(_)
                                 | crate::frame::NativePlan::Sort(_)
                                 | crate::frame::NativePlan::ChainNext { .. }

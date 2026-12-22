@@ -72,12 +72,11 @@ pub(super) fn step_format<'a>(instance: &'a Instance, frame: &Owned<'a, Frame>, 
                         }
                     };
                     frame.get().set_call_completion(crate::frame::CallCompletion::Text(label));
-                    // **round 46**：`f"{容器!r}"`／`!s` 同样会在元素用户 `__repr__` 处需要
-                    // worklist 挂起；`!a` 还有 ASCII 转义后处理，暂不置位（见 NEXT 缺口）。
+                    // **round 46／49**：`f"{容器!r}"`／`!s`／`!a` 都可能在元素用户 `__repr__`
+                    // 处需要 worklist 挂起；`!a` 的 ASCII 转义标志由 `container_repr` 在挂起时
+                    // 从 `CallCompletion::Text(Ascii)` 捕获，续跑完成后再执行转义。
                     let armed_before = frame.get().native_plan_armed();
-                    if oparg != 3
-                        && crate::builtin_objects::repr_worklist::inline_kind(instance, value).is_some()
-                    {
+                    if crate::builtin_objects::repr_worklist::inline_kind(instance, value).is_some() {
                         frame.get().set_native_plan_armed(true);
                     }
                     let text = match dunder_text(instance, value, name, opcode_number) {
