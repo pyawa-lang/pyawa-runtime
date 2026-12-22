@@ -181,8 +181,14 @@ pub fn arithmetic_public(
             .ok_or_else(|| unsupported_operand(instance, left, right, symbol))?;
         let b = numeric_payload(instance, right)
             .ok_or_else(|| unsupported_operand(instance, left, right, symbol))?;
-        // 超大整数折成 `f64` 会到无穷 ⇒ 参照报 `OverflowError`（与 `/` 那条同一口径 ✓）
-        if b.is_infinite() || a.is_infinite() {
+        // 超大整数折成 `f64` 会到无穷 ⇒ 参照报 `OverflowError`；**浮点自身的 inf**
+        // 不是整数溢出，必须按 IEEE 正常传播（`inf + 1 == inf`、`inf - inf == nan`）。
+        let integer_overflow = |value: NonNull<Header>| {
+            instance
+                .int_of(value)
+                .is_some_and(|integer| integer.to_bigint().to_f64().is_infinite())
+        };
+        if integer_overflow(left) || integer_overflow(right) {
             return Err(instance.raise_builtin_error(
                 "OverflowError",
                 "int too large to convert to float",

@@ -131,7 +131,7 @@ pub(crate) fn sumprod_native(
     // `sumprod((xi - xbar for xi in x), (yi - ybar for yi in y))` ✓。
     let left_iterator = instance.iter_object(args[0])?;
     let right_iterator = instance.iter_object(args[1])?;
-    let mut total = 0.0f64;
+    let mut total = instance.new_int(0);
     loop {
         let left = match instance.advance_iterator(left_iterator) {
             Ok(value) => value,
@@ -171,13 +171,31 @@ pub(crate) fn sumprod_native(
                 "Inputs are not the same length",
             ));
         };
-        let left_number = real_argument(instance, left_value);
-        let right_number = real_argument(instance, right_value);
+        let product = pyawa_core::executor::arithmetic::arithmetic_public(
+            instance, left_value, right_value, "*", 0,
+        );
         instance.release(left_value);
         instance.release(right_value);
-        match (left_number, right_number) {
-            (Ok(left_number), Ok(right_number)) => total += left_number * right_number,
-            (Err(error), _) | (_, Err(error)) => {
+        let product = match product {
+            Ok(value) => value,
+            Err(error) => {
+                instance.release(total);
+                instance.release(left_iterator);
+                instance.release(right_iterator);
+                return Err(error);
+            }
+        };
+        let next = pyawa_core::executor::arithmetic::arithmetic_public(
+            instance, total, product, "+", 0,
+        );
+        instance.release(product);
+        match next {
+            Ok(value) => {
+                instance.release(total);
+                total = value;
+            }
+            Err(error) => {
+                instance.release(total);
                 instance.release(left_iterator);
                 instance.release(right_iterator);
                 return Err(error);
@@ -186,7 +204,7 @@ pub(crate) fn sumprod_native(
     }
     instance.release(left_iterator);
     instance.release(right_iterator);
-    Ok(instance.new_float(total))
+    Ok(total)
 }
 
 /// 建 `math` 模块的命名空间（**新引用** 的 `dict`）。
