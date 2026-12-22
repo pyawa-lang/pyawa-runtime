@@ -261,8 +261,7 @@ impl Instance {
                 crate::builtin::bytes::bytes_maketrans_native as crate::NativeFn,
             ),
             // **`int.from_bytes`**（第 722 轮 ✓）：`Lib/ipaddress.py` **导入期**就要它 ✓
-            //（`'type' object has no attribute 'from_bytes'` 把 `ipaddress` ⇒ `urllib.parse`
-            // ⇒ `email.utils` 这一串压在下面 ✓）。类型级静态用法（无接收者 ✓），与 `maketrans` 同路 ✓。
+            // 类型级静态用法（无接收者 ✓），与 `maketrans` 同路 ✓。
             (
                 self.hot_type(HotId::Int).expect("int 已登记"),
                 "__new__",
@@ -292,6 +291,7 @@ impl Instance {
                 "bit_length",
                 crate::builtin::int::int_bit_length_descriptor as crate::NativeFn,
             ),
+            (self.hot_type(HotId::Int).expect("int 已登记"), "__int__", crate::builtin::int::int_index_native as crate::NativeFn), (self.hot_type(HotId::Int).expect("int 已登记"), "__index__", crate::builtin::int::int_index_native as crate::NativeFn),
             // **`float.hex` 描述符**：`test_float` 导入期 `toHex = float.hex`。
             (
                 self.hot_type(HotId::Float).expect("float 已登记"),

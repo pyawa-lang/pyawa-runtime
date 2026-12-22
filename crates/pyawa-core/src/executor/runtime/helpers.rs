@@ -483,7 +483,8 @@ pub(crate) fn unsupported_operand(
                     instance.current_site()
                 );
             }
-            format!("unsupported operand type(s) for {symbol}: '{left_name}' and '{right_name}'")
+            let operator = if matches!(symbol, "**" | "pow") { "** or pow()" } else { symbol };
+            format!("unsupported operand type(s) for {operator}: '{left_name}' and '{right_name}'")
         },
     )
 }

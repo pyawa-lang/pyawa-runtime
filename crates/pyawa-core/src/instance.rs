@@ -244,6 +244,11 @@ pub struct Instance {
     /// 一类内建类在参照里有非空签名（`(function, /)` 等）——`inspect.signature(<类>)` 的类分支
     /// 会先读"MRO 里第一个非空 `base.__text_signature__`" ✓。
     type_text_signatures: RefCell<std::collections::HashMap<usize, &'static str>>,
+    /// **类型对象的限定名旁表**：类字典不能放私有键（`enum` 会把非 dunder 当成员，
+    /// `typing.Protocol` 会把 dunder 当非方法成员）⇒ 按类型地址记；类型对象不回收。
+    type_qualnames: RefCell<crate::fast_hash::FastMap<usize, String>>,
+    /// **类型对象的 `__name__` 覆盖值旁表**（`C.__name__ = ...`）。
+    type_name_overrides: RefCell<crate::fast_hash::FastMap<usize, String>>,
     /// **对象级 `__text_signature__` 旁表**（round 86；`AB-54`）：内建函数与**宿主函数**共用
     /// （宿主函数的文本签名由 ABI 在注册时从 `pa_sig` 投影写入 ⇒ 值用 `String`，运行期数据）。
     /// `inspect.signature` 解析内建可调用对象（`object.__init__`／`__new__`／`__init_subclass__`

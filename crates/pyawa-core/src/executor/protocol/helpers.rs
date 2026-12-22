@@ -277,7 +277,7 @@ pub fn instance_attribute_set(
             ));
         }
         if name == "__name__" || name == "__qualname__" {
-            if instance.text_of(value).is_none() {
+            let Some(text) = instance.text_of(value) else {
                 let actual = instance.type_name(instance.type_of(value));
                 let current = instance.type_name_value(object);
                 release(instance, value);
@@ -286,25 +286,24 @@ pub fn instance_attribute_set(
                     "TypeError",
                     &format!("can only assign string to {current}.{name}, not '{actual}'"),
                 ));
+            };
+            let text = text.to_owned();
+            if name == "__qualname__" {
+                instance.set_type_qualname_override(object, text);
+            } else {
+                instance.set_type_name_override(object, text);
             }
+            release(instance, value);
+            // 类字典变更必须作废方法 IC（kind=5 只存函数指针，不持引用）。
+            instance.bump_type_version();
+            return Ok(());
         }
         let Some(namespace) = instance.type_namespace(object) else {
             release(instance, value);
             return Err(raise_builtin(instance, "TypeError", "类型对象没有命名空间"));
         };
-        // **`__qualname__` 的存放位置**（task-13 #d）：参照 3.14 把它收进类型槽、类字典里没有这个
-        // 公开键 ⇒ 本层存私有键（读侧 `Instance::type_qualname_value` 一处真相）；rename 后
-        // `inspect.getattr_static` 仍能拿到 `type.__dict__` 的描述符。
-        let storage_name = if name == "__qualname__" {
-            crate::classes::TYPE_QUALNAME_KEY
-        } else if name == "__name__" {
-            // 同上：rename 覆盖值不进类字典（读侧 `Instance::type_name_value` 一处真相）。
-            crate::classes::TYPE_NAME_KEY
-        } else {
-            name
-        };
         // **哈希索引写**（round 250 性能，A2-5）：接管 `value`、原位替换/末尾插入 ✓。
-        instance.dict_set_owned_by_name(namespace, storage_name, value);
+        instance.dict_set_owned_by_name(namespace, name, value);
         let _ = opcode;
         // 类字典变更必须作废方法 IC（kind=5 只存函数指针，不持引用）。
         instance.bump_type_version();

@@ -45,6 +45,18 @@ impl Instance {
         .cast::<Header>()
     }
 
+    /// 造一个指定类型（`complex` 子类）的复数对象（载荷与基类同构）。
+    pub fn new_complex_of_type(
+        &self,
+        class: NonNull<TypeObject>,
+        real: f64,
+        imag: f64,
+    ) -> NonNull<Header> {
+        self.alloc(crate::builtin_objects::ComplexObject::new(class, real, imag))
+            .into_raw()
+            .cast::<Header>()
+    }
+
     /// 造一个 `list`（**接手**一批新引用，`CM-4` 的 stdlib 要用）。
     pub fn new_list(&self, items: Vec<NonNull<Header>>) -> NonNull<Header> {
         let object = self.alloc(ListObject::new(

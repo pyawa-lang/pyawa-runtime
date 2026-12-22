@@ -56,6 +56,16 @@ pub(crate) fn round_native(
         return Ok(instance.new_int_value(integer));
     }
     let Some(number) = instance.float_value(args[0]) else {
+        if let Some(method) = instance.attribute_optional_of(args[0], "__round__")? {
+            let call_args: Vec<NonNull<Header>> = match ndigits_value {
+                Some(value) if value != instance.singletons().none() => vec![value],
+                _ => Vec::new(),
+            };
+            let outcome =
+                pyawa_core::executor::call::call_value(instance, method, &call_args, &[]);
+            instance.release(method);
+            return outcome;
+        }
         let what = instance.type_name(instance.type_of(args[0]));
         return Err(instance.raise_builtin_error(
             "TypeError",

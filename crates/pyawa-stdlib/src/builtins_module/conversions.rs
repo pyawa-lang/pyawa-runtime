@@ -623,20 +623,31 @@ pub(crate) fn format_native(
             "format() missing required argument 'value' (pos 1)",
         ));
     };
-    let spec = args
-        .get(1)
-        .copied()
-        .or_else(|| {
-            kwargs.iter().find_map(|(key, value)| {
-                instance
-                    .text_of(*key)
-                    .filter(|text| *text == "format_spec")
-                    .map(|_| *value)
-            })
+    let spec_argument = args.get(1).copied().or_else(|| {
+        kwargs.iter().find_map(|(key, value)| {
+            instance
+                .text_of(*key)
+                .filter(|text| *text == "format_spec")
+                .map(|_| *value)
         })
-        .and_then(|value| instance.text_of(value))
-        .unwrap_or("")
-        .to_owned();
+    });
+    let spec = match spec_argument {
+        Some(value) => match instance.text_of(value) {
+            Some(text) => text.to_owned(),
+            None => {
+                let name = if value == instance.singletons().none() {
+                    "None".to_owned()
+                } else {
+                    instance.type_name(instance.type_of(value))
+                };
+                return Err(instance.raise_builtin_error(
+                    "TypeError",
+                    &format!("format() argument 2 must be str, not {name}"),
+                ));
+            }
+        },
+        None => String::new(),
+    };
     // **宿主对象**：统一协议入口（宿主 `getattr_fn` 优先；`attribute_optional_of` 会先命中
     // `object.__format__` 的默认实现而永远走不到宿主回退）。
     if instance.has_host_object_ops(value) {

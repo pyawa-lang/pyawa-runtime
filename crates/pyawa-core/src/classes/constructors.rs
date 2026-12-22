@@ -22,7 +22,7 @@ pub fn build_class_from_parts(
 /// 决定"主基类／布局"的内建族（与 `select_builtin_layout_base` 共用一份表）。
 const BUILTIN_LAYOUT_FAMILIES: &[&str] = &[
     "dict", "list", "tuple", "set", "frozenset", "deque", "int", "str", "float", "bytes",
-    "bytearray", "bool", "classmethod", "staticmethod", "property", "BaseException",
+    "bytearray", "bool", "complex", "classmethod", "staticmethod", "property", "BaseException",
     "weakref", "SimpleNamespace",
 ];
 
@@ -457,26 +457,29 @@ pub fn build_class_from_parts_with_keywords(
             }
         }
     }
-    // **类自己的限定名**（task-13 #c，**一处真相**：`Instance::type_qualname_value`）：
-    // 编译器把定义处的完整 qualname 写进了类命名空间（`N2.D`／`outer.<locals>.K`）。
-    let class_qualname = instance.type_qualname_value(ty.cast::<Header>());
+    // **类自己的限定名**：编译器把定义处的完整 qualname 写进**这个类命名空间**
+    //（`N2.D`／`outer.<locals>.K`）；类型字典此时还没搬完 ⇒ 直接读命名空间，再退回旁表。
+    let class_qualname = instance
+        .dict_get(namespace, "__qualname__")
+        .and_then(|value| instance.text_of(value).map(str::to_owned))
+        .unwrap_or_else(|| instance.type_qualname_value(ty.cast::<Header>()));
     for (key, value) in entries {
         // **`BC-4`＋task-13 #c**：类体里的**函数**要把 `co_qualname` 补成**完整**限定名
         // （`N2.D.m`／`outer.<locals>.K.km`）。参照实现由**编译器**写死；本层编译器只发射
         // `<简单类名>.<源名>`（`D.m`）⇒ 这里按类的完整 qualname 补前缀（见
         // `Instance::code_with_qualname` 的说明）。
         let replacement = requalified_method(instance, &name, &class_qualname, key, value);
-        // **`__qualname__` 的存放位置**（task-13 #d）：参照 3.14 的 `type_new` 把它收进类型槽、
-        // 类字典里**不出现**这个公开键 ⇒ 本层存进私有键（`TYPE_QUALNAME_KEY`）——
-        // 这样 `C.__dict__` 与参照一致，`inspect.getattr_static(C, "__qualname__")` 才会落到
-        // `type.__dict__` 的 getset 描述符上（值由 `Instance::type_qualname_value` 读）。
-        let storage_key = if instance.text_value(key).as_deref() == Some("__qualname__") {
-            instance.new_str(TYPE_QUALNAME_KEY)
-        } else {
-            // SAFETY: 键由命名空间持有，各新增一份（insert_raw 是转移语义）。
-            unsafe { instance.incref_object(key.as_ptr()) };
-            key
-        };
+        // **`__qualname__` 不进类字典**（参照收进类型槽；也不能放私有键：`enum` 会把
+        // 非 dunder 键当成员、`typing.Protocol` 会把 dunder 键当非方法成员）⇒ 存旁表。
+        if instance.text_value(key).as_deref() == Some("__qualname__") {
+            if let Some(text) = instance.text_of(value) {
+                instance.set_type_qualname_override(ty.cast::<Header>(), text.to_owned());
+            }
+            continue;
+        }
+        let storage_key = key;
+        // SAFETY: 键由命名空间持有，各新增一份（insert_raw 是转移语义）。
+        unsafe { instance.incref_object(key.as_ptr()) };
         // SAFETY: 值由命名空间持有，各新增一份（insert_raw 是转移语义）；
         // 替换出来的新函数**自带一份**，故那时不再 incref。
         match &replacement {

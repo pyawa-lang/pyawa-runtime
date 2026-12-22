@@ -234,11 +234,20 @@ pub(crate) fn int_to_bytes_native(
 pub(crate) fn int_index_native(
     instance: &Instance,
     bound: Option<NonNull<Header>>,
-    _args: &[NonNull<Header>],
+    args: &[NonNull<Header>],
     _kwargs: &[(NonNull<Header>, NonNull<Header>)],
 ) -> Result<NonNull<Header>, crate::ExecError> {
-    let Some(value) = bound else {
-        return Err(instance.raise_builtin_error("TypeError", "__index__() 缺少 self"));
+    let value = match bound {
+        Some(value) => value,
+        None => match args.first() {
+            Some(value) => *value,
+            None => {
+                return Err(instance.raise_builtin_error(
+                    "TypeError",
+                    "descriptor '__index__' of 'int' object needs an argument",
+                ))
+            }
+        },
     };
     if instance.type_of(value) == instance.singletons().bool_type() {
         let raw = i64::from(unsafe { &*value.as_ptr().cast::<crate::builtin_objects::BoolObject>() }.value);

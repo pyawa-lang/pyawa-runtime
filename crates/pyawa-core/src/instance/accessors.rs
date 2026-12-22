@@ -574,6 +574,37 @@ impl Instance {
         unsafe { &*ty.as_ptr().cast::<crate::TypeObject>() }.dict()
     }
 
+    /// **类型对象的限定名覆盖值**（`__qualname__` 旁表；类型对象不回收）。
+    pub(crate) fn type_qualname_override(&self, object: NonNull<Header>) -> Option<String> {
+        self.type_qualnames
+            .borrow()
+            .get(&(object.as_ptr() as usize))
+            .cloned()
+    }
+
+    /// 写入 `__qualname__` 旁表。
+    pub(crate) fn set_type_qualname_override(&self, object: NonNull<Header>, text: String) {
+        self.type_qualnames
+            .borrow_mut()
+            .insert(object.as_ptr() as usize, text);
+    }
+
+    /// **类型对象的 `__name__` 覆盖值**（`C.__name__ = ...` 旁表）。
+    pub(crate) fn type_name_override(&self, object: NonNull<Header>) -> Option<String> {
+        self.type_name_overrides
+            .borrow()
+            .get(&(object.as_ptr() as usize))
+            .cloned()
+    }
+
+    /// 写入 `__name__` 覆盖值旁表。
+    pub(crate) fn set_type_name_override(&self, object: NonNull<Header>, text: String) {
+        self.type_name_overrides
+            .borrow_mut()
+            .insert(object.as_ptr() as usize, text);
+    }
+
+    /// **类型对象的 `__name__` 取值**（task-13 #d 的**一处真相**）。
     /// **类型对象的 `__name__` 取值**（task-13 #d 的**一处真相**）。
     ///
     /// 口径（实测 3.14.4）：用户类可写 `C.__name__ = …`（`type.__dict__['__name__']` 是
@@ -581,15 +612,11 @@ impl Instance {
     /// 没有显式值就用注册名（内建类型／`type()` 动态造的类）。`type.__dict__['__name__']`
     /// 的描述符 `__get__` 与属性通道共用这个函数（**一处真相**）。
     pub(crate) fn type_name_value(&self, object: NonNull<Header>) -> String {
-        // 先看 **rename 覆盖键**（`C.__name__ = …` 的写入口存这里；参照是 getset setter 进类型槽）；
+        // 先看 **rename 覆盖值**（`C.__name__ = …` 的写入口进旁表；参照是 getset setter 进类型槽）；
         // **不看类字典里的 `__name__`** —— 类体里 `__name__ = …` 是普通类属性，参照的
         // `type.__getattribute__` 会用类型槽遮住它（实测 `class C: __name__='x'` ⇒ `C.__name__=='C'`）。
-        if let Some(namespace) = self.type_namespace_if_present(object) {
-            if let Some(value) = self.dict_get(namespace, crate::classes::TYPE_NAME_KEY) {
-                if let Some(text) = self.text_of(value) {
-                    return text.to_owned();
-                }
-            }
+        if let Some(text) = self.type_name_override(object) {
+            return text;
         }
         // SAFETY: 调用方保证 object 是存活的类型对象（`is_type_object` 判过）。
         unsafe { object.cast::<crate::TypeObject>().as_ref() }
@@ -603,14 +630,10 @@ impl Instance {
     /// `outer.<locals>.K`；实测本层类体里那份值是**对的**，只有属性读法丢了它）⇒ 读命名空间；
     /// 没有就退回注册名（内建类型、`type("X", (), {})` 动态造的类；参照给同名）。
     pub(crate) fn type_qualname_value(&self, object: NonNull<Header>) -> String {
+        if let Some(text) = self.type_qualname_override(object) {
+            return text;
+        }
         if let Some(namespace) = self.type_namespace_if_present(object) {
-            // 类创建后的**正式存储**：私有键（参照 3.14 把 `__qualname__` 收进类型槽、类字典
-            // 里没有公开键；键名常量在 `crate::classes::TYPE_QUALNAME_KEY`，一处真相）。
-            if let Some(value) = self.dict_get(namespace, crate::classes::TYPE_QUALNAME_KEY) {
-                if let Some(text) = self.text_of(value) {
-                    return text.to_owned();
-                }
-            }
             // 类**创建过程中**（迁移之前）值还在命名空间的 `__qualname__` 键上。
             if let Some(value) = self.dict_get(namespace, "__qualname__") {
                 if let Some(text) = self.text_of(value) {
