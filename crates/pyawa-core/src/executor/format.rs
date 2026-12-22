@@ -338,6 +338,38 @@ pub(crate) fn pad_number(
     }
 }
 
+/// old-style `%` 的 `*` 宽度（round 53）：越界按参照报 `MemoryError`，返回（绝对值，是否左对齐）。
+pub(crate) fn percent_star_width(instance: &Instance, number: i64) -> Result<(usize, bool), ExecError> {
+    let Some(magnitude) = number.checked_abs() else {
+        return Err(instance.raise_builtin_error("MemoryError", ""));
+    };
+    if magnitude > i32::MAX as i64 {
+        return Err(instance.raise_builtin_error("MemoryError", ""));
+    }
+    Ok((magnitude as usize, number < 0))
+}
+
+/// old-style `%` 的 `*` 精度：超出 C int 报参照的 `OverflowError`，负数按 0。
+pub(crate) fn percent_star_precision(instance: &Instance, number: i64) -> Result<usize, ExecError> {
+    if number > i32::MAX as i64 {
+        return Err(instance.raise_builtin_error(
+            "OverflowError",
+            "Python int too large to convert to C int",
+        ));
+    }
+    Ok(if number < 0 { 0 } else { number as usize })
+}
+
+/// old-style `%` 的整数精度：至少 `precision` 位，前补 `0`（round 53）。
+pub(crate) fn pad_digits_precision(digits: String, precision: Option<usize>) -> String {
+    match precision {
+        Some(limit) if digits.len() < limit => {
+            format!("{}{}", "0".repeat(limit - digits.len()), digits)
+        }
+        _ => digits,
+    }
+}
+
 /// 按宽度／对齐拼一段文本（`%s` 一族；**零填充对它无效** ✓，照参照 ✓）。
 pub(crate) fn pad_text(out: &mut String, text: &str, width: Option<usize>, left_align: bool) {
     let length = text.chars().count();
@@ -380,15 +412,22 @@ pub(crate) fn integer_digits(
     if let Some(number) = instance.int_value(value) {
         return Ok((number < 0, digits(number.unsigned_abs())));
     }
-    if instance.int_of(value).is_some() {
-        let text = instance.object_str(value)?;
-        if base != 10 {
-            return Err(instance.raise_builtin_error(
-                "NotImplementedError",
-                "大整数的 `%x`／`%X`／`%o` 尚未接线（十进制可以）",
-            ));
+    if let Some(integer) = instance.int_of(value) {
+        if base == 10 {
+            let text = instance.object_str(value)?;
+            return Ok((text.starts_with('-'), text.trim_start_matches('-').to_owned()));
         }
-        return Ok((text.starts_with('-'), text.trim_start_matches('-').to_owned()));
+        let big = integer.to_bigint();
+        let negative = big.signum() < 0;
+        let magnitude = big.abs();
+        let digits = match (base, upper) {
+            (16, false) => magnitude.to_radix(16),
+            (16, true) => magnitude.to_radix(16).to_uppercase(),
+            (8, _) => magnitude.to_radix(8),
+            (2, _) => magnitude.to_radix(2),
+            _ => magnitude.to_radix(10),
+        };
+        return Ok((negative, digits));
     }
     if let Some(number) = instance.float_value(value) {
         if integer_only {
@@ -431,6 +470,7 @@ pub(crate) fn float_digits(
     conversion: char,
     precision: usize,
     alternate: bool,
+    bytes_mode: bool,
 ) -> Result<String, ExecError> {
     let number = instance
         .float_value(value)
@@ -438,10 +478,12 @@ pub(crate) fn float_digits(
     let Some(number) = number else {
         // 参照实测：`'%f' % 'x'` ⇒ `TypeError: must be real number, not str` ✓
         // （与 `%d` 那条 `%d format: a real number is required, not str` **不同** ✓ —— 两条都量过 ✓）
-        return Err(instance.raise_builtin_error(
-            "TypeError",
-            &format!("must be real number, not {}", instance.type_name(instance.type_of(value))),
-        ));
+        let message = if bytes_mode {
+            format!("float argument required, not {}", instance.type_name(instance.type_of(value)))
+        } else {
+            format!("must be real number, not {}", instance.type_name(instance.type_of(value)))
+        };
+        return Err(instance.raise_builtin_error("TypeError", &message));
     };
     let upper = conversion.is_ascii_uppercase();
     if number.is_nan() {

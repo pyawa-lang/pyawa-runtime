@@ -276,7 +276,9 @@ pub unsafe fn bytes_getattr(
 ) -> Option<NonNull<Header>> {
     // **字节版覆盖** ✓（第 688 轮）：共享表里的 `translate` 是 **`str` 口径** ✗（收码点映射表 ✓），
     // `bytes`／`bytearray` 要的是**长度 256 的字节表** ✓ ⇒ 这里先换掉 ✓。
-    let handler = if name == "translate" {
+    let handler = if name == "__mod__" {
+        Some(crate::executor::bytes_mod_native as NativeFn)
+    } else if name == "translate" {
         Some(bytes_translate_native as NativeFn)
     } else {
         str_method_native(name)
@@ -524,6 +526,7 @@ pub unsafe fn bytearray_getattr(
         // `__iter__`：**借用 `bytes` 的迭代器** ✓（`iter(bytearray)` 在参照里给 `bytearray_iterator` ✗ ——
         // 我们给 `bytes_iterator` ✓，**如实记**这一处偏离 ✗；对 `re` 的用法无差别 ✓）。
         "__iter__" => bytearray_iter_native,
+        "__mod__" => crate::executor::bytes_mod_native,
         "append" => bytearray_append_native,
         "extend" => bytearray_extend_native,
         _ => return None,

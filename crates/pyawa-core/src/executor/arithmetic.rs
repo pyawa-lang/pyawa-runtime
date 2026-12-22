@@ -42,6 +42,11 @@ pub fn arithmetic_public(
             return percent_format(instance, &template, right, opcode);
         }
     }
+    if symbol == "%" {
+        if let Some(result) = crate::executor::percent_format_bytes_operator(instance, left, right, opcode) {
+            return result;
+        }
+    }
     // **用户类覆写优先** ✓（第 411 轮，task-22 ✓）：`int` 子类（真 `enum.py` 的 `IntFlag`）在类体里
     // 定义 `__or__`／`__and__`／`__xor__` 一族 ⇒ 参照先查 `type(left).__or__` ✓、命中就以 Python
     // 语义调用 ✓；先前这里按**载荷**（int）直接走原生运算 ✗ ⇒ `Flags.X | Flags.Y` 得到**普通 int**
