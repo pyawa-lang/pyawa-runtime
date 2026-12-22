@@ -319,7 +319,9 @@ impl Emitter {
                     // **处理器里返回**（第 203 轮）：值若是**字面量常量** ⇒ 参照**先** `POP_EXCEPT`
                     // ＋ 名字清理 ✓，再压值 ✓（实测 `except … as exc: return 1` ⇒
                     // `POP_EXCEPT; LOAD_CONST None; STORE_FAST ex; DELETE_FAST ex; LOAD_SMALL_INT 1; RETURN_VALUE`）。
-                    if !self.handler_stack.is_empty() && constant_value {
+                    let use_combined_cleanups =
+                        !self.with_exit_stack.is_empty() && !self.handler_stack.is_empty();
+                    if !self.handler_stack.is_empty() && constant_value && !use_combined_cleanups {
                         self.emit_at(value_span, opcode::opcode("POP_EXCEPT").expect("POP_EXCEPT 在表里"), 0);
                         if let Some(name) = self.handler_stack.last().cloned().flatten() {
                             let none_index = self.intern_constant(Constant::None);
@@ -358,15 +360,48 @@ impl Emitter {
                         let nop_span = self.last_span;
                         self.emit_at(nop_span, opcode::opcode("NOP").expect("NOP 在表里"), 0);
                     }
-                    for level in with_levels.iter().rev() {
-                        for span in level.iter().rev() {
-                            // **只有值已在栈上时才要这对 `SWAP`**（字面量走"退出调用在前、值在后"⇒ 不需要）
-                            if !constant_value {
-                                self.emit_at(*span, opcode::opcode("SWAP").expect("SWAP 在表里"), 3);
-                                self.emit_at(*span, opcode::opcode("SWAP").expect("SWAP 在表里"), 2);
+                    if use_combined_cleanups {
+                        // **`with` 与 `except` 交叉嵌套**（round 43）：`return` 出口按真实
+                        // 词法嵌套序内→外（`f2`：except 里的 with ⇒ 先 `__exit__` 再 POP_EXCEPT；
+                        // `f5`：with 里的 except ⇒ 先 POP_EXCEPT 再 `__exit__`）。
+                        let return_cleanups = self.return_cleanups.clone();
+                        for cleanup in return_cleanups.iter().rev() {
+                            match cleanup {
+                                ReturnCleanup::With(spans) => {
+                                    for span in spans.iter().rev() {
+                                        if !constant_value {
+                                            self.emit_at(*span, opcode::opcode("SWAP").expect("SWAP 在表里"), 3);
+                                            self.emit_at(*span, opcode::opcode("SWAP").expect("SWAP 在表里"), 2);
+                                        }
+                                        let none_index = self.intern_constant(Constant::None);
+                                        self.emit_with_exit_call(*span, none_index);
+                                    }
+                                }
+                                ReturnCleanup::Handler(name) => {
+                                    if !constant_value {
+                                        self.emit_at(value_span, opcode::opcode("SWAP").expect("SWAP 在表里"), 2);
+                                    }
+                                    self.emit_at(value_span, opcode::opcode("POP_EXCEPT").expect("POP_EXCEPT 在表里"), 0);
+                                    if let Some(name) = name {
+                                        let none_index = self.intern_constant(Constant::None);
+                                        self.emit_indexed(value_span, "LOAD_CONST", none_index);
+                                        self.emit_store_name(value_span, name);
+                                        self.emit_delete_name(value_span, name);
+                                    }
+                                }
                             }
-                            let none_index = self.intern_constant(Constant::None);
-                            self.emit_with_exit_call(*span, none_index);
+                        }
+                    } else {
+                        for level in with_levels.iter().rev() {
+                            for span in level.iter().rev() {
+                                // **只有值已在栈上时才要这对 `SWAP`**（字面量走"退出调用在前、值在后"⇒ 不需要）
+                                if !constant_value {
+                                    self.emit_at(*span, opcode::opcode("SWAP").expect("SWAP 在表里"), 3);
+                                    self.emit_at(*span, opcode::opcode("SWAP").expect("SWAP 在表里"), 2);
+                                }
+                                let none_index = self.intern_constant(Constant::None);
+                                self.emit_with_exit_call(*span, none_index);
+                            }
                         }
                     }
                     // **`finally` 副本**：`try/finally` 体内的 `return` 先把 finally 跑一遍再返回
@@ -423,7 +458,7 @@ impl Emitter {
                     }
                     // **处理器里返回**（第 203 轮）：值是**表达式** ⇒ 值已在栈顶 ✓ ⇒
                     // `SWAP 2`（把异常换上来）→ `POP_EXCEPT` → 名字清理 ✓（实测 `except … as exc: return exc`）。
-                    if !self.handler_stack.is_empty() && !constant_value {
+                    if !self.handler_stack.is_empty() && !constant_value && !use_combined_cleanups {
                         self.emit_at(value_span, opcode::opcode("SWAP").expect("SWAP 在表里"), 2);
                         self.emit_at(value_span, opcode::opcode("POP_EXCEPT").expect("POP_EXCEPT 在表里"), 0);
                         if let Some(name) = self.handler_stack.last().cloned().flatten() {

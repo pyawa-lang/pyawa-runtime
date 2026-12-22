@@ -192,6 +192,8 @@ impl Emitter {
                 // 体期间记下这一层（`return` 要逐层跑退出调用；内层先 ⇒ 用栈的**逆序**遍历）
                 let saved_with_exits = self.with_exit_stack.clone();
                 self.with_exit_stack.push(context_spans.clone());
+                let saved_return_cleanups = self.return_cleanups.clone();
+                self.return_cleanups.push(ReturnCleanup::With(context_spans.clone()));
                 let saved_epilogue_body = self.in_epilogue_body;
                 self.in_epilogue_body = true;
                 // **体期间栈上多出 `2 × items.len()` 格**（上下文 ＋ `__exit__`）⇒ 体内嵌套
@@ -212,6 +214,7 @@ impl Emitter {
                 self.with_depth = saved_with_depth;
                 self.in_epilogue_body = saved_epilogue_body;
                 self.with_exit_stack = saved_with_exits;
+                self.return_cleanups = saved_return_cleanups;
                 self.with_return_span = saved_with_return;
                 // **受保护区止于"正常流末尾"** ✓（第 166 轮）：体内有 `return` 时，参照的右端是**退出调用之前**
                 // 那一点 ✓（用 `return` 路径记下的 `with_body_end` ✓）；没有 `return` 就仍是当前长度 ✓。
@@ -484,6 +487,7 @@ impl Emitter {
                     }
                     // **压一层处理器** ✓（第 203 轮）：里面的 `return` 要按参照收尾 ✓。
                     self.handler_stack.push(handler.name.clone());
+                    self.return_cleanups.push(ReturnCleanup::Handler(handler.name.clone()));
                     self.handler_depth += 1;
                     // 处理块出口清理的落点（`break`／`continue` 发射时记进来；见 Emitter 字段注释）。
                     self.handler_exit_cleanups.push(usize::MAX);
@@ -491,6 +495,7 @@ impl Emitter {
                     let exit_cleanup_mark = self.handler_exit_cleanups.pop().unwrap_or(usize::MAX);
                     self.handler_depth -= 1;
                     self.handler_stack.pop();
+                    self.return_cleanups.pop();
                     if !finally_body.is_empty() {
                         self.finally_stack.pop();
                     }

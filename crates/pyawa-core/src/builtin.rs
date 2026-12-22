@@ -6,6 +6,7 @@
 
 pub(crate) mod str;
 pub(crate) mod compile;
+pub(crate) mod compile_checks;
 pub(crate) mod source_encoding;
 pub(crate) mod bytes;
 pub(crate) mod dict;

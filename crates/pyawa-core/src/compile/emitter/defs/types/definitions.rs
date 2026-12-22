@@ -746,6 +746,7 @@ impl Emitter {
             defer_return_literal: false,
             with_return_span: None,
             with_exit_stack: Vec::new(),
+            return_cleanups: Vec::new(),
             with_async_stack: Vec::new(),
             with_body_end: None,
             with_return_holes: Vec::new(),

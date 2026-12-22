@@ -5,26 +5,22 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 -->
 # NEXT（2026-12-23 · 保证层语义兼容 100%）
 
-- **HEAD**：`0366c628`（上一笔）
+- **HEAD**：`6df54900`（上一笔）
 - **目标**：把「声明应该兼容」的保证层（单线程、纯 Python、已声明 C 模块面）语义兼容推向 100%。
 - **测量口径**：官方 `Lib/test` 397 顶层 `test_*.py`，用 `tools/libtests_testpkg.py` 合并测试包运行；与 CPython 3.14.4 同环境对拍，区分通过／同条件 skip／在册差异／新差异。`Lib/test` 体检只作报告、不作判据（`CM-15`）。
 - **本轮（合并批）**：
-  - `yield from` 的 PEP 380 委托语义补齐：
-    - 自定义迭代器首轮 `send(None)` 走 `__next__`，其 `StopIteration.value` 成为 `yield from` 表达式的结果（先前丢成 `None`）。
-    - `send`／`throw`／`close` 的属性探测改走**带 `__getattr__` 回退**的共享入口 `attribute_optional_protocol`；`__getattr__` 抛的非 `AttributeError` 异常按参照传播，`AttributeError` 视为没有该属性。
-    - 非生成器被委托对象（`yield from range(...)`／自定义迭代器）在 `gen.close()`／`gen.throw(...)` 时按 PEP 380 走它自己的 `close`／`throw`；`throw(GeneratorExit)` 只 close、不调 `throw`；close 查找／调用错误经 `sys.unraisablehook` 报告；close／throw 调用期间外层生成器 `gi_running=True`。
-    - 委托链 throw 期间链上各层生成器都标记 running（自委托守卫看到外层正在执行），修复 `test_delegating_generators_claim_to_be_running_with_throw`。
-  - `frame.f_lasti` 接入（供 `inspect` 的 `co_positions()` 路径使用；按码元折字节并夹到位置表范围）。
-  - 拆出 `executor/yield_from.rs`（委托链／throw-close 路由／unraisable）与 `attribute/protocol.rs`（属性探测）；`take_stop_iteration_value` 提到共享层。
-  - 新增 `yield_from_surface.py` 语料（**461/461**）。
-- **里程碑**：对拍 **461/461**；`test_yield_from` **43 tests OK**（上一轮 2F/2E）；`test_property`／`test_abc`／`test_iterlen`／`test_pprint`／`test_collections`／`test_operator`／`test_dict`／`test_tuple`／`test_contains` 等保持通过；`test_contextlib` 由 3F/2E 改善为 **3F/0E**（仍未绿）；`test_generators` 4F/1E、`test_frame` 10F/7E、`test_list` 1E。
+  - `compile()` 诊断：code 对象按可见 `co_*` 字段与递归常量比较；`PyCF_ALLOW_INCOMPLETE_INPUT`／`PyCF_DONT_IMPLY_DEDENT` 的不完整输入分类；`SyntaxWarning`（非法转义、`is` 与字面量比较）发射、嵌套过滤器生效、`simplefilter('error', SyntaxWarning)` 转成 `SyntaxError`。
+  - 编译器修复：`return` 同时跨 `with`／`except` 时按词法嵌套顺序发 `__exit__`／`POP_EXCEPT`；循环体最后一条无 `else` 的 `if` 条件里 `or` 的真极性跳转（修复 `_py_warnings` 过滤器循环与 warning 重复）。
+  - 新增 `compile_control_surface.py` 语料（probes a–j，**462/462**）。
+- **里程碑**：对拍 **462/462**；`test_codeop` **9 tests OK**（上一轮 3F/2E）；`test_yield_from` 43 OK；`test_property` 31 OK（2 skip）；`test_contextlib` 3F/0E；`test_with` 6F/1E；`test_compile` 在已知 `x[a:b] += y` 语法缺口处中止；`test_syntax` 1F（赋值 `None` 等已知检查）。
 - **已知剩余缺口**：
-  - **多层委托链以非生成器结尾**时的 PEP 380 `throw`／`close` 目前只处理紧邻的「生成器挂起于 `yield from <非生成器>`」这一层；`generator_throw_through_yield_from`／`generator_close_through_yield_from` 链路由仍把异常直接抛到最内层生成器，**未**继续探测最内层生成器所委托的非生成器对象的 `throw`／`close`。（`test_yield_from` 当前覆盖范围全绿，但这是参照会做的更深一层语义。）
-  - `unraisablehook` 收到的参数对象目前用 `types.SimpleNamespace` 构造（字段同 `UnraisableHookArgs`），类型名不是参照的 `UnraisableHookArgs`。
-  - 显式两参 `super(type, obj)` 未接线；`builtins.enumerate` 仍是函数（非类型）；`operator.attrgetter`／`itemgetter` 仍是原生 method 形态；`deque.__reversed__`／`deque.__setitem__` 等属性面尚未暴露；`property` 精确类型仍借引擎实例字典存 doc/name，`property.__doc__` 类文档仍为空；`test_deque` 仍旧 fatal stack overflow（未定位）；`test_codeop` 3F/2E、`test_copy` 10F/10E、`test_scope` 4F/6E、`test_set`／`test_iter` 仍超时。
-- **官方 survey（报告级）**：**397/397 已跑**：`ok` **95（23.9%）**、`runtime` 247、`unimplemented` 42、`timeout` 11、`syntax` 2；可编译（非语法错）**395/397＝99.5%**。后半段切片用 `--timeout 60`；`test_largefile.py`／`test_zipfile64.py` 按 `timeout` 记；`test_math.py` 官方压力测试超时但自定义 runner 87 项全绿；`test_iter.py` 为需求级超时（`test_iter_big_range`）。
-- **下一批候选**：`test_codeop.py`（不完整输入分类＋code 对象相等＋SyntaxWarning）、`test_scope.py`、`test_enumerate.py`（暴露 `enumerate` 类型）、显式两参 `super`、深一层非生成器委托。
-- **已同步**：`Lib/` 804 个文件；判据① import **508/628＝80.9%**。
-- **剩余 .py**：`ctypes/` 6 个（`CM-17` 未提供）；`plistlib.py`（bytes 字面量转义）与 `test/typinganndata/ann_module695.py`（PEP 695 `*Ts`）待编译器。
-- **验证**：`lib_compile` 全量通过；`check.py` 20/20；`slowcheck --release` 十二项全绿（墙钟 945s）；对拍 **461/461**。
+  - 不完整输入分类是面向 `codeop` 的启发式；只给 `PyCF_ALLOW_INCOMPLETE_INPUT` 的差异、`eval` 包装下其他不完整表达式、更多 CPython 诊断形态未覆盖。
+  - `SyntaxWarning` 扫描目前只覆盖 `str`／`bytes` 非法转义与相邻字面量 `is`；f-string 内部、括号包裹的字面量、`warnings` 未导入时的懒加载未做。
+  - code 对象比较用 `positions` 代 `co_linetable` 等内部字段；`return` 清理只覆盖 `with`／`except` 交叉，与 `finally` 的更复杂交错仍未解。
+  - 此前缺口继续保留：深一层非生成器委托、`UnraisableHookArgs` 精确类型、显式两参 `super`、`enumerate` 类型、`operator.attrgetter`／`itemgetter`、deque 属性、property 精确类型、`test_deque` fatal、`test_copy` 10F/10E、`test_scope` 4F/6E、`test_set`／`test_iter` 超时。
+- **官方 survey（报告级，上轮实测）**：397/397 已跑；`ok` 95（23.9%）、`runtime` 247、`unimplemented` 42、`timeout` 11、`syntax` 2；可编译 395/397＝99.5%。本轮未重跑。
+- **下一批候选**：`test_scope.py`、`test_compile.py` 的 `x[a:b] += y` 语法面、`test_enumerate.py`、显式两参 `super`、深一层非生成器委托。
+- **已同步**：`Lib/` 804 个文件；判据① import 508/628＝80.9%。
+- **剩余 .py**：`ctypes/` 6 个（`CM-17` 未提供）；`plistlib.py` 与 `test/typinganndata/ann_module695.py` 待编译器。
+- **验证**：`lib_compile` 全量通过；`check.py` 20/20；`slowcheck --release` 十二项全绿（墙钟 924s）；对拍 **462/462**。
 - **工具注记**：编译器修复后旧的 `.pyac` 可能复用；`run_named_verbose.py` 对 `test_itertools.py` 的 `load_tests` 只跑 doctest（0 tests），该套件改用 survey harness；`sys.unraisablehook` 的参数对象现为 SimpleNamespace（见缺口）。
