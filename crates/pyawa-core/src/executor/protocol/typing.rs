@@ -509,22 +509,39 @@ pub(crate) fn install_property_descriptors(instance: &Instance) {
         "__delete__",
         crate::builtin::property::property_descriptor_delete as crate::NativeFn,
     );
+    install_type_method(
+        instance,
+        property_type,
+        "__init__",
+        crate::builtin::property_meta::property_init_native as crate::NativeFn,
+    );
+    install_type_method(
+        instance,
+        property_type,
+        "__set_name__",
+        crate::builtin::property_meta::property_set_name_native as crate::NativeFn,
+    );
     if let Some(getset_type) = instance.hot_type(HotId::GetSetDescriptor) {
-        let already = instance
-            .type_lookup_owner(property_type, "__isabstractmethod__")
-            .is_some_and(|(owner, value)| {
-                owner == property_type && instance.type_of(value) == getset_type
-            });
-        if !already {
+        for (attribute, kind) in [
+            ("__isabstractmethod__", "property_isabstract"),
+            ("__name__", "property_name"),
+        ] {
+            let already = instance
+                .type_lookup_owner(property_type, attribute)
+                .is_some_and(|(owner, value)| {
+                    owner == property_type && instance.type_of(value) == getset_type
+                });
+            if already {
+                continue;
+            }
             let descriptor = instance.descriptor_instance(
                 getset_type,
-                "property_isabstract",
-                "__isabstractmethod__",
+                kind,
+                attribute,
                 Some(property_type),
                 &[],
             );
-            if let Some(previous) =
-                instance.set_type_attribute(property_type, "__isabstractmethod__", descriptor)
+            if let Some(previous) = instance.set_type_attribute(property_type, attribute, descriptor)
             {
                 // SAFETY: set_type_attribute 交回被顶下来的旧值那份引用。
                 unsafe { instance.release_object(previous.as_ptr()) };
