@@ -479,3 +479,4 @@ unpack_sequence_surface.py	python	a,b,c,d,e,f	-	-
 compile_single_surface.py	python	a,b,c,d,e	-	-
 format_robustness_surface.py	python	a,b,c,d,e	-	-
 format_specifier_surface.py	python	a,b,c,d	-	-
+enumerate_type_surface.py	python	a,b,c,d,e_probe,f,g	-	-

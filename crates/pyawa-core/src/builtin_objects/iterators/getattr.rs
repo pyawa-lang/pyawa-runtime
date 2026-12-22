@@ -278,6 +278,21 @@ pub(crate) fn range_iterator_reduce_native(
     // SAFETY: 类型名刚确认是 count ⇒ 载荷布局是 `CountIteratorObject` ✓。
     let counter = unsafe { &*inner.as_ptr().cast::<CountIteratorObject>() };
     let (current, stride) = (counter.current(), counter.step());
+    let Some(callable) = instance
+        .builtins()
+        .and_then(|builtins| instance.dict_get(builtins, "iter"))
+    else {
+        return Err(instance.raise_builtin_error("RuntimeError", "内建 iter 不可用"));
+    };
+    // 常规 range_iterator 的剩余序列重建为**新的 range 对象**（参照同形，pickle 体积小；
+    // 子类／长整数版本仍走下面的剩余值列表）。
+    if instance.type_name(instance.type_of(iterator)) == "range_iterator" && start == 0 && step == 1 {
+        let remaining = stop.saturating_sub(position);
+        let new_stop = current.saturating_add(remaining.saturating_mul(stride));
+        let range_object = crate::builtin_objects::new_range(instance, current, new_stop, stride, false);
+        let args = instance.new_tuple(vec![range_object]);
+        return Ok(instance.new_tuple(vec![instance.retain(callable), args]));
+    }
     let bound = if stop < 0 { i64::MAX } else { start.max(stop) };
     if bound.saturating_sub(position) > 1_000_000 {
         return Err(crate::ExecError::Unsupported {
@@ -296,12 +311,6 @@ pub(crate) fn range_iterator_reduce_native(
         let value = current.saturating_add(index.saturating_mul(stride));
         remaining.push(instance.new_int(value));
     }
-    let Some(callable) = instance
-        .builtins()
-        .and_then(|builtins| instance.dict_get(builtins, "iter"))
-    else {
-        return Err(instance.raise_builtin_error("RuntimeError", "内建 iter 不可用"));
-    };
     let list = instance.new_list(remaining);
     let args = instance.new_tuple(vec![list]);
     Ok(instance.new_tuple(vec![instance.retain(callable), args]))

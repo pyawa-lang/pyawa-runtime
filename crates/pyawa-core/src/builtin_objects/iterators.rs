@@ -17,4 +17,6 @@ mod getattr;
 mod length_hint;
 pub(crate) use getattr::*;
 pub use getattr::{iterator_getattr, range_iterator_getattr, callable_iterator_getattr, cache_builtin_iterator_function, SequenceIteratorObject, CallableIteratorObject};
+mod enumerate_methods;
+pub use enumerate_methods::{enumerate_iter_native, enumerate_next_native, enumerate_reduce_native};
 pub(crate) use length_hint::*;

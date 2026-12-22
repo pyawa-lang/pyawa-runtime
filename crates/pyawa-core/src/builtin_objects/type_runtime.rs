@@ -11,6 +11,8 @@ use super::*;
 
 mod constructors;
 pub(crate) use constructors::*;
-pub use constructors::{type_new_native, super_new, getframemodulename_native, getframe_native, dir_new, zip_new, map_new, filter_new, enumerate_new};
+pub use constructors::{type_new_native, super_new, getframemodulename_native, getframe_native, dir_new, zip_new, map_new, filter_new};
+mod enumerate_ctor;
+pub use enumerate_ctor::{enumerate_new, enumerate_construct, enumerate_dunder_new_native};
 mod reversed;
 pub use reversed::{reversed_new};
