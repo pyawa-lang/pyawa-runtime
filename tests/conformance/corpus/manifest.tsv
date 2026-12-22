@@ -476,3 +476,4 @@ scope_runtime_surface.py	python	a,b,c,d,e,f,g,h,i,j,k,l,m,n	-	-
 augmented_slice_surface.py	python	a,b,c,d	-	-
 formatting_surface.py	python	a,b,c,d,e	-	-
 unpack_sequence_surface.py	python	a,b,c,d,e,f	-	-
+compile_single_surface.py	python	a,b,c,d,e	-	-
