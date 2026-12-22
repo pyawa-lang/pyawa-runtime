@@ -41,6 +41,15 @@ pub fn reversed_new(
         let iterator = instance.alloc(IteratorObject::new(ty, list, core::cell::Cell::new(length)));
         return Ok(iterator.into_raw().cast::<Header>());
     }
+    // **`collections.deque`**（round 41）：参照的 `reversed(d)` 走 `deque.__reversed__` ⇒
+    // `collections._deque_reverse_iterator`。本层把 `__reversed__` 做成**属性面**上的方法还需
+    // 一步，先把反向迭代器类型接上（`__reversed__` 的显式方法随后补）。
+    if instance
+        .hot_type(HotId::Deque)
+        .is_some_and(|base| instance.is_subtype(instance.type_of(target), base))
+    {
+        return Ok(instance.new_deque_iterator(target, true));
+    }
     // ② **序列协议** ✓（`__len__` ＋ `__getitem__` ⇒ 通用惰性反向迭代器 ✓：tuple／str／range／bytes／自定义 ✓）。
     // 长度走 **`len()` 的同一处实现** ✓（`length_with_protocol` ✓：内建槽与 `__len__` 都认 ✓）。
     let builtin_sequence = matches!(

@@ -398,6 +398,11 @@ py_object! {
         /// `maxlen`（`None` ⇒ 不限 ✓；用 `usize::MAX` 当"不限"的哨兵 ✓ —— 参照的 `maxlen`
         /// 属性在"不限"时给 `None` ✓，`deque_getattr` 会翻回来 ✓）。
         maxlen: Cell<usize>,
+        /// **结构变更计数**（round 41）：`append`／`pop`／`rotate`／`extend` 等会改变
+        /// 迭代可见结构的操作 +1；`d[i] = v` 这种单元素替换**不** +1（参照实测也不打断
+        /// 迭代：`deque_reverseiterator` 的 `next` 仍给新值）。迭代器创建时记下它，之后
+        /// 每次推进比对 ⇒ `RuntimeError: deque mutated during iteration`。
+        version: Cell<u64>,
     }
 }
 

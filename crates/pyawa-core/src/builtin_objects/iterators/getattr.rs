@@ -111,6 +111,40 @@ impl IteratorObject {
     pub fn guard_len(&self) -> usize {
         self.guard_len.get()
     }
+
+    /// **长度守卫**（round 41）：`set`／`deque` 迭代器创建时记下长度；之后每次推进
+    /// 比对 ⇒ 长度变了就按参照报 `RuntimeError`（永久耗尽）。与字典的版本守卫共用
+    /// `armed`／`guard_len` 两格（两者不会同时用于同一迭代器类型）。
+    pub fn arm_length_guard(&self, length: usize) {
+        self.guard_len.set(length);
+        self.armed.set(true);
+    }
+
+    /// 检查长度是否相对武装值变化；未武装时先武装并返回 `false`。
+    pub fn length_changed(&self, length: usize) -> bool {
+        if !self.armed.get() {
+            self.guard_len.set(length);
+            self.armed.set(true);
+            return false;
+        }
+        self.guard_len.get() != length
+    }
+
+    /// **版本守卫**（round 41）：deque 迭代器创建时记下结构版本；每次推进比对。
+    pub fn arm_version_guard(&self, version: u64) {
+        self.guard.set(version);
+        self.armed.set(true);
+    }
+
+    /// 检查结构版本是否变化；未武装时先武装并返回 `false`。
+    pub fn version_changed(&self, version: u64) -> bool {
+        if !self.armed.get() {
+            self.guard.set(version);
+            self.armed.set(true);
+            return false;
+        }
+        self.guard.get() != version
+    }
 }
 
 /// `OM-40`：列出迭代器持有的引用。

@@ -708,6 +708,8 @@ pub(crate) fn list_extend_native(
             "extend() takes exactly one argument (0 given)",
         ));
     };
+    // 参照的 `list.extend` 同样先问 length hint：用户异常不可被吞（round 41）。
+    crate::executor::length_hint_precheck(instance, *iterable)?;
     let items = match instance.iterable_items(*iterable)? {
         Some(items) => items,
         None => {
