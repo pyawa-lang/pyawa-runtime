@@ -227,8 +227,18 @@ pub(crate) fn real_argument(instance: &Instance, value: NonNull<Header>) -> Resu
     if let Some(number) = instance.float_value(value) {
         return Ok(number);
     }
-    if let Some(integer) = instance.int_of(value).and_then(|value| value.to_i64()) {
-        return Ok(integer as f64);
+    if let Some(integer) = instance.int_of(value) {
+        if let Some(small) = integer.to_i64() {
+            return Ok(small as f64);
+        }
+        let number = integer.to_bigint().to_f64();
+        if number.is_infinite() {
+            return Err(instance.raise_builtin_error(
+                "OverflowError",
+                "int too large to convert to float",
+            ));
+        }
+        return Ok(number);
     }
     // Decimal／Fraction／FloatLike 一类：按 CPython 的 `__float__` 协议转换。
     if let Ok(Some(method)) = instance.attribute_optional_of(value, "__float__") {
@@ -537,14 +547,18 @@ pub(crate) fn hypot_native(
     instance: &Instance,
     _bound: Option<NonNull<Header>>,
     args: &[NonNull<Header>],
-    _kwargs: &[(NonNull<Header>, NonNull<Header>)],
+    kwargs: &[(NonNull<Header>, NonNull<Header>)],
 ) -> Result<NonNull<Header>, ExecError> {
-    let mut sum = 0.0f64;
+    if !kwargs.is_empty() {
+        return Err(instance.raise_builtin_error("TypeError", "math.hypot() takes no keyword arguments"));
+    }
+    // 逐项 `f64::hypot`：避免平方的溢出/下溢，并贴近参照的逐项累加。
+    let mut total = 0.0f64;
     for argument in args {
         let value = real_argument(instance, *argument)?;
-        sum += value * value;
+        total = total.hypot(value);
     }
-    Ok(instance.new_float(sum.sqrt()))
+    Ok(instance.new_float(total))
 }
 
 /// `math.gcd(*integers)` ✓（负数取绝对值 ✓；没有实参 ⇒ 0 ✓）。
