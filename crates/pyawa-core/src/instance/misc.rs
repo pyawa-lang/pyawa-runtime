@@ -174,6 +174,20 @@ impl Instance {
         Some(contains)
     }
 
+    /// **`__slots__` 写入门**：属性写快路径（STORE_ATTR 的 IC／形状缓存）在绕过
+    /// [`instance_attribute_set`] 之前必须问一次。只有**精确类型自己声明了** `__slots__`
+    /// 才限制；子类没有声明 `__slots__` 时仍拿实例字典，照参照放行。
+    pub(crate) fn type_slot_allows_write(
+        &self,
+        ty: NonNull<crate::TypeObject>,
+        name: &str,
+    ) -> bool {
+        if unsafe { ty.as_ref() }.slots_declaration() != Some(true) {
+            return true;
+        }
+        self.type_slot_contains(ty, name) != Some(false)
+    }
+
     /// 取"被迭代源类型 → 布局种类"缓存（round 146 性能，见 `iter.rs::source_kind`）。
     pub(crate) fn iterable_source_kind(&self, ty: NonNull<crate::TypeObject>) -> Option<u8> {
         self.iterable_source_kinds

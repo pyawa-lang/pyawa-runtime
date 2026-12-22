@@ -388,6 +388,10 @@ pub fn build_class_from_parts_with_keywords(
         // "**没有**实例字典"⇒ 非槽名属性写入必须报 `AttributeError` ✓；先前空表不登记
         // ⇒ 放行 ✗（`namedtuple` 的 `p.x = 5` ✓）。
         instance.register_type_slots(ty, mangled.clone());
+        // 类一建好就记下"本类型自己声明了 `__slots__`"：属性写快路径要在第一次写时就用
+        // 这个判据，不能等慢路径的惰性检查（否则第一次写非槽名可能被快路径放行）。
+        // SAFETY: ty 是刚建好的类，由注册表持有。
+        unsafe { ty.as_ref() }.mark_slots_declaration(true);
         slot_names = Some(mangled);
     }
 

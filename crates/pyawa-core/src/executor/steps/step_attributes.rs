@@ -276,17 +276,19 @@ pub(super) fn step_attributes<'a>(instance: &'a Instance, frame: &Owned<'a, Fram
                     let version = instance.type_version();
                     let value_address = value.as_ptr() as usize;
                     let cached = frame.get().shape_cache_entry(offset);
-                    let can_fast = (cached.kind == 2
-                        && cached.type_address == type_address
-                        && cached.type_version == version)
-                        || (name != "__dict__"
-                            && !instance.is_type_object(object)
-                            && instance
-                                .type_lookup_owner(object_type, "__setattr__")
-                                .is_none_or(|(owner, _)| {
-                                    instance.hot_type(HotId::Object).is_some_and(|object| object == owner)
-                                })
-                            && instance.type_lookup(object_type, name).is_none());
+                    let slots_ok = instance.type_slot_allows_write(object_type, name);
+                    let can_fast = slots_ok
+                        && ((cached.kind == 2
+                            && cached.type_address == type_address
+                            && cached.type_version == version)
+                            || (name != "__dict__"
+                                && !instance.is_type_object(object)
+                                && instance
+                                    .type_lookup_owner(object_type, "__setattr__")
+                                    .is_none_or(|(owner, _)| {
+                                        instance.hot_type(HotId::Object).is_some_and(|object| object == owner)
+                                    })
+                                && instance.type_lookup(object_type, name).is_none()));
                     if can_fast {
                         if let Some(mapping) = crate::executor::protocol::instance_attributes(instance, object) {
                             if cached.kind == 2
