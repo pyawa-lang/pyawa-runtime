@@ -183,6 +183,51 @@ pub(crate) fn exception_init_native(
     Ok(instance.retain(instance.singletons().none()))
 }
 
+/// `ImportError.__init__(self, *args, name=None, path=None)`：只接受 `name`／`path` 关键字。
+pub(crate) fn import_error_init_native(
+    instance: &Instance,
+    bound: Option<NonNull<Header>>,
+    args: &[NonNull<Header>],
+    kwargs: &[(NonNull<Header>, NonNull<Header>)],
+) -> Result<NonNull<Header>, ExecError> {
+    let (receiver, values) = exception_init_receiver(instance, bound, args)?;
+    let type_name = instance.type_name(instance.type_of(receiver)).to_owned();
+    let mut name_value = None;
+    let mut path_value = None;
+    for (key, value) in kwargs {
+        match instance.text_of(*key) {
+            Some("name") => name_value = Some(*value),
+            Some("path") => path_value = Some(*value),
+            _ => {
+                let key = instance.text_of(*key).unwrap_or("?").to_owned();
+                return Err(instance.raise_builtin_error(
+                    "TypeError",
+                    &format!("{type_name}() got an unexpected keyword argument '{key}'"),
+                ));
+            }
+        }
+    }
+    let Some(payload) = exception_payload(receiver, instance) else {
+        let base = instance.hot_type(HotId::BaseException).expect("BaseException 已登记");
+        if instance.is_subtype(instance.type_of(receiver), base) {
+            return Ok(instance.retain(instance.singletons().none()));
+        }
+        return Err(instance.raise_builtin_error(
+            "TypeError",
+            "descriptor '__init__' requires an 'ImportError' object",
+        ));
+    };
+    replace_exception_args(instance, payload, values);
+    let none = instance.singletons().none();
+    for (key, value) in [
+        ("name", name_value.unwrap_or(none)),
+        ("path", path_value.unwrap_or(none)),
+    ] {
+        instance.set_attribute_value(receiver, key, value)?;
+    }
+    Ok(instance.retain(none))
+}
+
 /// `OSError.__init__(self, *args)`：与参照一致，已有 `args` 时不覆盖（`__new__` 可能已解析过）。
 pub(crate) fn oserror_init_native(
     instance: &Instance,

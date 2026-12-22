@@ -453,6 +453,11 @@ pub(crate) fn eval_native(
         pyawa_core::eval_code_public(instance, first, globals, locals)
     } else if let Some(source) = instance.text_of(first) {
         pyawa_core::eval_source_public(instance, source, globals, locals)
+    } else if let Some(bytes) = instance.bytes_value(first) {
+        match pyawa_core::decode_source_bytes(instance, bytes, "<string>") {
+            Ok(source) => pyawa_core::eval_source_public(instance, &source, globals, locals),
+            Err(error) => Err(error),
+        }
     } else {
         Err(instance.raise_builtin_error(
             "TypeError",
@@ -494,6 +499,11 @@ pub(crate) fn exec_native(
         pyawa_core::exec_code_public(instance, first, globals, locals)
     } else if let Some(source) = instance.text_of(first) {
         instance.exec_source(source, globals, locals)
+    } else if let Some(bytes) = instance.bytes_value(first) {
+        match pyawa_core::decode_source_bytes(instance, bytes, "<string>") {
+            Ok(source) => instance.exec_source(&source, globals, locals),
+            Err(error) => Err(error),
+        }
     } else {
         Err(instance.raise_builtin_error(
             "TypeError",

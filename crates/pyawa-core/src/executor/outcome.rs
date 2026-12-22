@@ -550,7 +550,7 @@ pub(crate) fn module_getattr_missing(
 }
 
 /// **经 `fs` 域把一个文件读成文本**（`IM-15`：I/O 一律走能力域 ✓，本层不碰平台 ✓ `CX-4`）。
-pub(crate) fn read_file_through_fs(instance: &Instance, path: &[u8]) -> Option<String> {
+pub(crate) fn read_file_bytes_through_fs(instance: &Instance, path: &[u8]) -> Option<Vec<u8>> {
     let handle = instance
         .fs_open(path, pyawa_capabilities::fs::open_flag::RDONLY, 0)
         .ok()?;
@@ -572,7 +572,7 @@ pub(crate) fn read_file_through_fs(instance: &Instance, path: &[u8]) -> Option<S
         let path_text = String::from_utf8_lossy(path);
         eprintln!("[读文件] {path_text} ⇒ {} 字节", bytes.len());
     }
-    String::from_utf8(bytes).ok()
+    Some(bytes)
 }
 
 /// **`__build_class__`**：用一个"局部变量是映射"的帧跑**类体**。

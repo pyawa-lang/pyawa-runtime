@@ -54,6 +54,10 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 | `site.py` 负责 `sys.path`、site-packages、`.pth` | `Lib/site.py` | Pyawa **禁止**另立一套路径逻辑（见 `IM-22`） |
 | `_init_module_attrs` **无条件读** `spec.submodule_search_locations`（另读 `spec.parent`；`_find_and_load_unlocked` 另用 `_uninitialized_submodules` 做父包簿记） | `_bootstrap.py:736–790`（`parent` 见 `:776`；`_uninitialized_submodules` 见 `:1340`） | Pyawa 造的 spec **必须**带这三格——含 `sys.meta_path` 上的过渡 finder（`IM-30`…`IM-32` 一族）；非包顶层模块取 `None`／`""`／空表；缺一格 ⇒ `importlib.import_module` 链当场 `AttributeError` |
 
+**源码字节编码（PEP 263／PEP 3120）**：文件导入、`compile(bytes, …)` 与 `exec(bytes, …)` 共用同一解码器
+（`builtin/source_encoding.rs`）：BOM 优先，其次前两行 `coding[:=]` 注释，否则 UTF-8；`utf-8-…`／
+`iso-8859-1-…` 历史前缀照参照归一；解码后统一做 universal-newlines 归一（`\r\n`／`\r` ⇒ `\n`）。
+
 ---
 
 ## 3. 术语

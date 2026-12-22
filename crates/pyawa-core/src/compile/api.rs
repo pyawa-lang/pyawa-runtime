@@ -491,6 +491,12 @@ pub fn compile_with_host_functions(
 ) -> Result<CompiledUnit, CompileError> {
     // 口径与 [`compile`] 逐字相同；唯一区别是扩展模式的静态检查多一张宿主函数声明表。
     let _ = optimization;
+    // **NUL 字节**：参照在任何分析之前直接报这句（`source` 是 str 或已解码的 bytes 同样）。
+    if source.contains('\0') {
+        return Err(CompileError::Syntax(
+            "source code string cannot contain null bytes".to_owned(),
+        ));
+    }
     let lexed = lex(source, mode)?;
     let mut statements = parse_module(&lexed)?;
     // **私有名改写**（`task-5`）：一次性改写，下游全部看到改写过的一致名字。

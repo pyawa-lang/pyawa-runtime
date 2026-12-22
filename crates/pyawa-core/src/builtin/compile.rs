@@ -5,7 +5,7 @@
 //! 参照签名（3.14.4）：`compile(source, filename, mode, flags=0, dont_inherit=False, optimize=-1)`。
 //!
 //! **最小诚实面**（如实登记的偏差见下）：
-//! - `source`：`str` ✓；`bytes` 按 UTF-8 解码 ✓（参照按编码声明；本层无编码探测 ⇒ 只认 UTF-8）；
+//! - `source`：`str` ✓；`bytes` 按 PEP 263（BOM／前两行 `coding` 注释／默认 UTF-8）解码 ✓，
 //!   AST 对象**未实现** ⇒ 诚实 `NotImplementedError`；
 //! - `mode`：`"exec"`／`"eval"`／`"single"` ✓（`eval` 用"赋值到一个内部名字"包一层，与
 //!   [`crate::Instance::eval_source`] 同一手法；`single` 按 `exec` 处理 ✗ 如实偏差：不打印交互式 repr）；
@@ -93,6 +93,20 @@ fn syntax_error(
         .lines()
         .nth((lineno.max(1) - 1) as usize)
         .unwrap_or("");
+    syntax_error_at(instance, filename, message, lineno, offset, end_offset, text)
+}
+
+/// 用**显式位置**造 `SyntaxError`：源码解码错误（编码声明／非 UTF-8）没有本层 parser 消息里的
+/// 中文行列标记，直接给出与参照同形的 `filename`／`lineno`／`offset`／`text` 属性。
+pub(crate) fn syntax_error_at(
+    instance: &Instance,
+    filename: &str,
+    message: &str,
+    lineno: i64,
+    offset: i64,
+    end_offset: i64,
+    text: &str,
+) -> ExecError {
     let message_value = instance.new_str(message);
     let filename_value = instance.new_str(filename);
     let text_value = instance.new_str(text);
@@ -390,19 +404,17 @@ pub fn compile_native(
             "compile() missing required argument 'mode' (pos 3)",
         ));
     };
-    // source：str ✓／bytes 按 UTF-8 ✓／AST 对象如实未实现。
+    let Some(filename) = instance.text_of(filename_value).map(str::to_owned) else {
+        return Err(instance.raise_builtin_error(
+            "TypeError",
+            "compile() arg 2 must be a string",
+        ));
+    };
+    // source：str ✓／bytes 按 PEP 263 解码 ✓／AST 对象如实未实现。
     let source = if let Some(text) = instance.text_of(source_value) {
         text.to_owned()
     } else if let Some(bytes) = instance.bytes_value(source_value) {
-        match core::str::from_utf8(bytes) {
-            Ok(text) => text.to_owned(),
-            Err(_) => {
-                return Err(instance.raise_builtin_error(
-                    "SyntaxError",
-                    "compile(): bytes 源码不是合法 UTF-8（本层只认 UTF-8，无编码探测）",
-                ))
-            }
-        }
+        crate::builtin::source_encoding::decode_source_bytes(instance, bytes, &filename)?
     } else {
         let type_name = instance.type_name(instance.type_of(source_value));
         if type_name.contains("AST") || instance.type_name(instance.type_of(source_value)).is_empty() {
@@ -414,12 +426,6 @@ pub fn compile_native(
         return Err(instance.raise_builtin_error(
             "TypeError",
             "compile() arg 1 must be a string, bytes or AST object",
-        ));
-    };
-    let Some(filename) = instance.text_of(filename_value).map(str::to_owned) else {
-        return Err(instance.raise_builtin_error(
-            "TypeError",
-            "compile() arg 2 must be a string",
         ));
     };
     let Some(mode) = instance.text_of(mode_value).map(str::to_owned) else {

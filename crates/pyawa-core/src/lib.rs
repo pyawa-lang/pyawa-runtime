@@ -26,6 +26,8 @@ pub use builtin::compile::{
     compile_native, eval_code_public, eval_source_public, exec_code_public, implicit_namespaces,
     is_code_object,
 };
+/// PEP 263 源码字节解码（`compile(bytes)`／`exec(bytes)`／文件导入共用）。
+pub use builtin::source_encoding::decode_source_bytes;
 pub use builtin::dict::dict_init_native;
 pub use builtin::object::object_text_native;
 pub use builtin_objects::str_method_native;
