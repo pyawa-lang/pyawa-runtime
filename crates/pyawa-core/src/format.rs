@@ -58,7 +58,7 @@ pub const NEGATIVE_ZERO_MESSAGE: &str =
     "Negative zero coercion (z) not allowed in integer format specifier";
 
 /// 格式化失败：调用方按类别给出**实测**的消息。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SpecError {
     /// 规格里出现了 `z`（负零强制）：参照实现在整数上有专门报错。
     NegativeZero,
@@ -85,10 +85,12 @@ pub enum SpecError {
     MissingPrecision,
     /// 同时指定了 `,` 与 `_` 两种分组符。
     MixedGrouping,
+    /// **同一分组符重复**（round 50）：参照报 `Cannot specify '{c}' with '{c}'.`。
+    DuplicateGrouping(char),
     /// 浮点 `n` 类型不允许分组（消息带具体分组符）。
     GroupingWithLocale(char),
-    /// 规格里有多余／非法字符（参照：`Invalid format specifier`）。
-    InvalidSpecifier,
+    /// 规格里有多余／非法字符（round 50：带上原规格，调用点拼上对象类型）。
+    InvalidSpecifier(String),
 }
 
 /// **解析规格里的十进制数**（宽度／精度）：先按 `usize` 累加，超过 C `int` 上限或溢出
@@ -167,6 +169,16 @@ pub fn parse(text: &str) -> Result<Spec, SpecError> {
         if *character == ',' || *character == '_' {
             spec.grouping = Some(*character);
             index += 1;
+            // **重复／混用分组符**（round 50）：紧跟的另一个分组符在参照里直接报
+            // `Cannot specify ...`，不能落成类型码去报 `Unknown format code`。
+            if let Some(next) = characters.get(index) {
+                if *next == ',' || *next == '_' {
+                    if Some(*next) == spec.grouping {
+                        return Err(SpecError::DuplicateGrouping(*next));
+                    }
+                    return Err(SpecError::MixedGrouping);
+                }
+            }
         }
     }
     // `[.precision][grouping]`：精度数字可省，但省略时必须有小数分组符
@@ -194,6 +206,15 @@ pub fn parse(text: &str) -> Result<Spec, SpecError> {
                 }
                 spec.grouping_fraction = Some(*character);
                 index += 1;
+                // 精度后的第二个分组符：**不同**才算混用（同字符参照当成类型码，
+                // 例如 `.__` 报 `Unknown format code '_'`；不同字符如 `.,_f` 报混用）。
+                if let Some(next) = characters.get(index) {
+                    if (*next == ',' || *next == '_')
+                        && Some(*next) != spec.grouping_fraction
+                    {
+                        return Err(SpecError::MixedGrouping);
+                    }
+                }
             }
         }
     }
@@ -203,7 +224,7 @@ pub fn parse(text: &str) -> Result<Spec, SpecError> {
         index += 1;
     }
     if index < characters.len() {
-        return Err(SpecError::InvalidSpecifier);
+        return Err(SpecError::InvalidSpecifier(text.to_owned()));
     }
     Ok(spec)
 }
