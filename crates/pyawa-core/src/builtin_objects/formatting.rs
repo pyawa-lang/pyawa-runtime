@@ -42,6 +42,16 @@ pub(crate) fn format_outcome(
             "ValueError",
             format::NEGATIVE_ZERO_MESSAGE,
         )),
+        Err(SpecError::NegativeZeroString) => Err(crate::executor::runtime::raise_builtin(
+            instance,
+            "ValueError",
+            "Negative zero coercion (z) not allowed in string format specifier",
+        )),
+        Err(SpecError::PrecisionNotAllowedInteger) => Err(crate::executor::runtime::raise_builtin(
+            instance,
+            "ValueError",
+            "Precision not allowed in integer format specifier",
+        )),
         Err(SpecError::UnknownCode(code)) => {
             let message = format!("Unknown format code '{code}' for object of type '{class_name}'");
             Err(crate::executor::runtime::raise_builtin(instance, "ValueError", &message))
@@ -88,6 +98,16 @@ pub(crate) fn format_outcome(
             let message = format!("Cannot specify '{character}' with 'n'.");
             Err(crate::executor::runtime::raise_builtin(instance, "ValueError", &message))
         }
+        Err(SpecError::ComplexZeroPadding) => Err(crate::executor::runtime::raise_builtin(
+            instance,
+            "ValueError",
+            "Zero padding is not allowed in complex format specifier",
+        )),
+        Err(SpecError::ComplexEqualsAlignment) => Err(crate::executor::runtime::raise_builtin(
+            instance,
+            "ValueError",
+            "'=' alignment flag is not allowed in complex format specifier",
+        )),
         Err(SpecError::InvalidSpecifier(specifier)) => {
             let message = format!(
                 "Invalid format specifier '{specifier}' for object of type '{class_name}'"
@@ -199,6 +219,36 @@ pub unsafe fn native_format_float(
     }
 }
 
+/// `complex.__format__`：空规格 ⇒ `str(self)`；非空走 [`format::format_complex`]。
+pub unsafe fn native_format_complex(
+    instance: &Instance,
+    bound: Option<NonNull<Header>>,
+    args: &[NonNull<Header>],
+    _kwargs: &[(NonNull<Header>, NonNull<Header>)],
+) -> Result<NonNull<Header>, crate::ExecError> {
+    let Some(this) = bound else {
+        return Err(crate::ExecError::Unsupported {
+            opcode: 0,
+            what: "`__format__` 需要 self",
+        });
+    };
+    let spec_text = spec_argument(instance, args);
+    if spec_text.is_empty() {
+        return Ok(instance.new_str(&instance.object_str(this)?));
+    }
+    // SAFETY: this 是 complex 实例（含子类，布局相同）。
+    let value = unsafe { &*this.as_ptr().cast::<crate::builtin_objects::ComplexObject>() };
+    let type_name = unsafe { this.as_ref().ty().as_ref() }.name();
+    let limit = instance.int_max_str_digits();
+    match format::parse(&spec_text) {
+        Ok(spec) => {
+            let outcome = crate::format_complex::format_complex(value.real(), value.imag(), &spec);
+            format_outcome(instance, outcome, type_name, limit)
+        }
+        Err(error) => format_outcome(instance, Err(error), type_name, limit),
+    }
+}
+
 /// `str.__format__`：空规格 ⇒ 内容本身；否则只认对齐／宽度／精度。
 pub unsafe fn native_format_str(
     instance: &Instance,
@@ -221,6 +271,14 @@ pub unsafe fn native_format_str(
         if code != 's' {
             return format_outcome(instance, Err(SpecError::UnknownCode(code)), "str", instance.int_max_str_digits());
         }
+    }
+    if spec.z {
+        return format_outcome(
+            instance,
+            Err(SpecError::NegativeZeroString),
+            "str",
+            instance.int_max_str_digits(),
+        );
     }
     // P3-38 S2c：`str.__format__` 直接调用（不经 FORMAT_WITH_SPEC）时，WTF-8 含代理的 self 也走
     // **码点层**格式化（`format(s, '>5')` 与参照逐字符一致 ✓；不再有损 ✓）；不支持的类别 ⇒ 有损兜底。

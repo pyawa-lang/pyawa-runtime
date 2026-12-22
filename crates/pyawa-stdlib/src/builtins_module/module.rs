@@ -298,6 +298,12 @@ pub fn build(instance: &Instance) -> NonNull<Header> {
             complex_dunder_new_native as pyawa_core::NativeFn,
         );
         instance.set_type_attribute(complex_type, "__new__", own);
+        let format_method = make_native(
+            instance,
+            "__format__",
+            pyawa_core::native_format_complex as pyawa_core::NativeFn,
+        );
+        instance.set_type_attribute(complex_type, "__format__", format_method);
     }
 
     // **`enumerate.__new__`**（round 51）：类型化后的构造入口（接收 class ＋ 关键字）——

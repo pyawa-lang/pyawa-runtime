@@ -107,6 +107,25 @@ pub(crate) fn format_value_with_spec(
         }
         match crate::format::parse(spec_text) {
             Ok(spec) => {
+                // 与 `str.__format__` 同序：先校类型码，再拒绝 `z`（round 52）。
+                if let Some(code) = spec.ty {
+                    if code != 's' {
+                        return crate::builtin_objects::formatting::format_outcome(
+                            instance,
+                            Err(crate::format::SpecError::UnknownCode(code)),
+                            "str",
+                            instance.int_max_str_digits(),
+                        );
+                    }
+                }
+                if spec.z {
+                    return crate::builtin_objects::formatting::format_outcome(
+                        instance,
+                        Err(crate::format::SpecError::NegativeZeroString),
+                        "str",
+                        instance.int_max_str_digits(),
+                    );
+                }
                 if let Some(formatted) = format_wtf8_str(instance, value, &spec) {
                     return Ok(formatted);
                 }

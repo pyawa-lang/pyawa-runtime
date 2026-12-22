@@ -17,8 +17,8 @@
 //! format(None, '')      = 'None'
 //! ```
 //!
-//! **未实现的**（如实报"未实现"，不猜）：`z`（负零强制的报错照实测给出）、
-//! `n` 的本地化（按 `d` 处理）、`=` 之外的数值填充细节、`c` 之外的字符码。
+//! **未实现的**（如实报"未实现"，不猜）：`n` 的本地化（按 `d` 处理）、
+//! `=` 之外的数值填充细节、`c` 之外的字符码。
 //!
 //! **任意精度**（`TS-45`）：整数走 [`format_big_int`]（`i64` 也走它——不再单开一条壳）。
 //! 实测两处容易踩的：位数上限**管**十进制码、**不管**十六进制码；浮点码用在超大整数上
@@ -39,6 +39,8 @@ pub struct Spec {
     pub sign: Option<char>,
     /// `#`：进制前缀。
     pub alternate: bool,
+    /// `z`：负零强制为 +0（round 52）。
+    pub z: bool,
     /// `0`：用零填充（等价于 `fill='0'` ＋ `align='='`）。
     pub zero: bool,
     /// 最小宽度。
@@ -60,8 +62,12 @@ pub const NEGATIVE_ZERO_MESSAGE: &str =
 /// 格式化失败：调用方按类别给出**实测**的消息。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SpecError {
-    /// 规格里出现了 `z`（负零强制）：参照实现在整数上有专门报错。
+    /// 整数类型遇到 `z`（`format_outcome` 给出整数专用消息）。
     NegativeZero,
+    /// 字符串类型遇到 `z`（round 52；消息与整数那条不同）。
+    NegativeZeroString,
+    /// 整数格式不允许精度（round 52；参照在 `z` 之前先报这句）。
+    PrecisionNotAllowedInteger,
     /// 类型码不在本层实现的范围内（调用方报 `Unknown format code 'c' for object of type 'int'`）。
     UnknownCode(char),
     /// 这个写法本层还没实现（调用方如实报未实现，不猜语义）。
@@ -89,6 +95,10 @@ pub enum SpecError {
     DuplicateGrouping(char),
     /// 浮点 `n` 类型不允许分组（消息带具体分组符）。
     GroupingWithLocale(char),
+    /// complex 不允许零填充（`format_outcome` 给出参照实测消息）。
+    ComplexZeroPadding,
+    /// complex 不允许 `=` 对齐（`format_outcome` 给出参照实测消息）。
+    ComplexEqualsAlignment,
     /// 规格里有多余／非法字符（round 50：带上原规格，调用点拼上对象类型）。
     InvalidSpecifier(String),
 }
@@ -138,17 +148,18 @@ pub fn parse(text: &str) -> Result<Spec, SpecError> {
             index += 1;
         }
     }
-    // `[z]`（参照实现的负零强制；本层照实测报错）
+    // `[z]`（round 52：负零强制；真正的拒绝／强制在各类型格式化处）
     if characters.get(index) == Some(&'z') {
-        return Err(SpecError::NegativeZero);
+        spec.z = true;
+        index += 1;
     }
     // `[#]`
     if characters.get(index) == Some(&'#') {
         spec.alternate = true;
         index += 1;
     }
-    // `[0]`
-    if characters.get(index) == Some(&'0') {
+    // `[0]`（round 52：显式给了 fill（如 `z>05`）时，紧跟的 `0` 是宽度的一部分，不是零填充）
+    if !spec.fill_explicit && characters.get(index) == Some(&'0') {
         spec.zero = true;
         index += 1;
     }
@@ -238,7 +249,7 @@ pub fn parse(text: &str) -> Result<Spec, SpecError> {
 /// （`format(42, '=+040') = '+0000000000000000000000000000000000000042'`，
 /// 与 `format(42, '040')` 同形）——早先这里要求 `align.is_none()`，把 `'=+040'` 填成了空格，
 /// 是新加的夹具行（`'=+040'`）抓出来的。
-fn pad(body: String, spec: &Spec, numeric: bool) -> String {
+pub(crate) fn pad(body: String, spec: &Spec, numeric: bool) -> String {
     let width = spec.width.unwrap_or(0);
     let length = body.chars().count();
     if length >= width {
@@ -348,12 +359,29 @@ fn group_fraction_digits(digits: &str, separator: Option<char>) -> String {
     out.into_iter().collect()
 }
 
+/// 浮点正文是否只有 0（用于 `z` 的负零强制；`nan`／`inf` 不算零）。
+fn zero_float_body(body: &str) -> bool {
+    let mut saw_digit = false;
+    for character in body.chars() {
+        match character {
+            '0' => saw_digit = true,
+            '1'..='9' => return false,
+            '.' | 'e' | 'E' | '+' | '-' | ',' | '_' => {}
+            _ => return false,
+        }
+    }
+    saw_digit
+}
+
 /// 浮点正文的分组、零填充与宽度对齐（符号、指数、`%` 都单独计数）。
 fn finish_float(body: &str, positive_sign: &str, suffix: &str, spec: &Spec) -> String {
-    let (negative, unsigned) = match body.strip_prefix('-') {
+    let (mut negative, unsigned) = match body.strip_prefix('-') {
         Some(rest) => (true, rest),
         None => (false, body),
     };
+    if spec.z && negative && zero_float_body(unsigned) {
+        negative = false;
+    }
     let sign = if negative { "-" } else { positive_sign };
     let (mantissa, exponent) = match unsigned.find(['e', 'E']) {
         Some(index) => (&unsigned[..index], &unsigned[index..]),
@@ -425,6 +453,18 @@ pub fn format_big_int(
             return format_float(number, spec);
         }
         _ => {}
+    }
+    // 无效类型码优先于精度／`z`；合法整数类型再拒绝精度与 `z`（round 52，参照实测）。
+    if let Some(code) = spec.ty {
+        if !matches!(code, 'd' | 'n' | 'b' | 'o' | 'x' | 'X' | 'c') {
+            return Err(SpecError::UnknownCode(code));
+        }
+    }
+    if spec.precision.is_some() {
+        return Err(SpecError::PrecisionNotAllowedInteger);
+    }
+    if spec.z {
+        return Err(SpecError::NegativeZero);
     }
     let negative = value.signum() < 0;
     let magnitude = value.abs();
@@ -536,7 +576,8 @@ pub fn format_float(value: f64, spec: &Spec) -> Result<String, SpecError> {
                 _ => "",
             }
         };
-        return Ok(pad(format!("{sign}{body}"), spec, true));
+        let suffix = if spec.ty == Some('%') { "%" } else { "" };
+        return Ok(pad(format!("{sign}{body}{suffix}"), spec, true));
     }
     let mut suffix = String::new();
     let body = match spec.ty {
@@ -585,10 +626,13 @@ pub fn format_float(value: f64, spec: &Spec) -> Result<String, SpecError> {
             suffix.push('%');
             text
         }
-        Some('n') => {
-            let digits = precision.unwrap_or(6);
-            format!("{value:.digits$}")
-        }
+        Some('n') => format_general_precision(
+            value,
+            precision.unwrap_or(6),
+            spec.alternate,
+            false,
+            false,
+        ),
         Some(other) => return Err(SpecError::UnknownCode(other)),
     };
     let positive_sign = match spec.sign {
