@@ -214,6 +214,19 @@ pub fn compare_public(
     symbol: &str,
     opcode: u8,
 ) -> Result<bool, ExecError> {
+    // 顶层比较的 `x == x`／`x != x`：浮点 NaN 不相等；容器内部仍保留同一对象
+    // 快路（CPython `PyObject_RichCompareBool` 语义）。有自有 `__eq__`／`__ne__`
+    // 的类照常派发，不能被这个特判抢走。
+    if left == right
+        && matches!(symbol, "==" | "!=")
+        && crate::executor::numeric_payload(instance, left).is_some_and(f64::is_nan)
+        && !overrides_compare(instance, left, "__eq__")
+        && !overrides_compare(instance, right, "__eq__")
+        && !overrides_compare(instance, left, "__ne__")
+        && !overrides_compare(instance, right, "__ne__")
+    {
+        return Ok(symbol == "!=");
+    }
     // 相等／不等：**完整协议**（`__eq__`／`__ne__` 派发 ＋ 容器逐元素 ＋ 结构兜底 ✓，round 44）。
     match symbol {
         "==" => return equality_public(instance, left, right),

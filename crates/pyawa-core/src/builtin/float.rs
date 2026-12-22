@@ -46,6 +46,7 @@ pub unsafe fn float_getattr(
         "__trunc__" => float_trunc_native,
         "__truediv__" => float_truediv_native,
         "__hash__" => float_hash_native,
+        "__float__" => float_float_native,
         _ => return None,
     };
     let owner = unsafe { NonNull::new_unchecked(ptr) };
@@ -236,7 +237,7 @@ pub(crate) fn float_as_integer_ratio_native(
 /// `inf`／`infinity`／`nan`（大小写不敏感 ✓）；空白两端可去 ✓。
 pub(crate) fn float_fromhex_native(
     instance: &Instance,
-    _bound: Option<NonNull<Header>>,
+    bound: Option<NonNull<Header>>,
     args: &[NonNull<Header>],
     _kwargs: &[(NonNull<Header>, NonNull<Header>)],
 ) -> Result<NonNull<Header>, crate::ExecError> {
@@ -275,32 +276,196 @@ pub(crate) fn float_fromhex_native(
             ));
         }
     }
-    Ok(instance.new_float(value))
+    let class = bound
+        .and_then(|candidate| instance.as_type(candidate))
+        .or_else(|| instance.hot_type(HotId::Float))
+        .expect("float 已登记");
+    construct_float_result(instance, class, value)
 }
 
-/// 把有限 `value` 乘以 `2**exponent`；分块缩放覆盖次正规与溢出边界。
-fn scale_by_power_of_two(mut value: f64, mut exponent: i64) -> f64 {
-    if value == 0.0 {
-        return value;
+/// 按调用方的类构造 float 结果：精确 float 直接分配；子类走完整构造协议
+/// （`__new__`／`__init__` 都照常运行）。
+fn construct_float_result(
+    instance: &Instance,
+    class: NonNull<crate::TypeObject>,
+    value: f64,
+) -> Result<NonNull<Header>, crate::ExecError> {
+    let float_type = instance.hot_type(HotId::Float).expect("float 已登记");
+    if class == float_type {
+        return Ok(instance.new_float(value));
     }
-    while exponent > 1023 {
-        value *= f64::from_bits(((1023 + 1023) as u64) << 52);
-        exponent -= 1023;
-        if value.is_infinite() {
-            return value;
+    let value_object = instance.new_float(value);
+    let outcome = crate::executor::call::call_value(
+        instance,
+        class.cast::<Header>(),
+        &[value_object],
+        &[],
+    );
+    unsafe { instance.release_object(value_object.as_ptr()) };
+    outcome
+}
+
+/// `float.from_number`：只收数值协议（不解析字符串／bytes）；子类经完整构造协议。
+pub(crate) fn float_from_number_native(
+    instance: &Instance,
+    bound: Option<NonNull<Header>>,
+    args: &[NonNull<Header>],
+    kwargs: &[(NonNull<Header>, NonNull<Header>)],
+) -> Result<NonNull<Header>, crate::ExecError> {
+    if !kwargs.is_empty() {
+        return Err(instance.raise_builtin_error(
+            "TypeError",
+            "from_number() takes no keyword arguments",
+        ));
+    }
+    if args.len() != 1 {
+        return Err(instance.raise_builtin_error(
+            "TypeError",
+            &format!("float.from_number() takes exactly one argument ({} given)", args.len()),
+        ));
+    }
+    let only = args[0];
+    let float_type = instance.hot_type(HotId::Float).expect("float 已登记");
+    let class = bound
+        .and_then(|candidate| instance.as_type(candidate))
+        .unwrap_or(float_type);
+    if class == float_type && instance.float_value(only).is_some() {
+        return Ok(instance.retain(only));
+    }
+    let value = if let Some(value) = float_payload(instance, only) {
+        value
+    } else if let Some(integer) = instance.int_of(only) {
+        let wide = integer.to_bigint();
+        let number = wide.to_f64();
+        if number.is_infinite() && !wide.is_zero() {
+            return Err(instance.raise_builtin_error(
+                "OverflowError",
+                "int too large to convert to float",
+            ));
         }
-    }
-    while exponent < -1022 {
-        value *= f64::from_bits(((1023 - 1022) as u64) << 52);
-        exponent += 1022;
-        if value == 0.0 {
-            return value;
+        number
+    } else if let Some(method) =
+        crate::executor::attribute::attribute_optional(instance, only, "__float__")
+            .ok()
+            .flatten()
+    {
+        let outcome = crate::executor::call::call_value(instance, method, &[], &[]);
+        unsafe { instance.release_object(method.as_ptr()) };
+        let result = outcome?;
+        let number = float_result_value(instance, result);
+        unsafe { instance.release_object(result.as_ptr()) };
+        number?
+    } else if let Some(method) =
+        crate::executor::attribute::attribute_optional(instance, only, "__index__")
+            .ok()
+            .flatten()
+    {
+        let outcome = crate::executor::call::call_value(instance, method, &[], &[]);
+        unsafe { instance.release_object(method.as_ptr()) };
+        let result = outcome?;
+        let integer = instance.int_of(result);
+        let kind = instance.type_name(instance.type_of(result)).to_owned();
+        unsafe { instance.release_object(result.as_ptr()) };
+        let Some(integer) = integer else {
+            return Err(instance.raise_builtin_error(
+                "TypeError",
+                &format!("__index__ returned non-int (type {kind})"),
+            ));
+        };
+        let wide = integer.to_bigint();
+        let number = wide.to_f64();
+        if number.is_infinite() && !wide.is_zero() {
+            return Err(instance.raise_builtin_error(
+                "OverflowError",
+                "int too large to convert to float",
+            ));
         }
+        number
+    } else {
+        let kind = instance.type_name(instance.type_of(only));
+        return Err(instance.raise_builtin_error(
+            "TypeError",
+            &format!("must be real number, not {kind}"),
+        ));
+    };
+    construct_float_result(instance, class, value)
+}
+
+/// 正整数右移 `shift` 位并按"最近偶数"舍入。
+fn round_shift_right(value: &crate::bigint::BigInt, shift: u64) -> crate::bigint::BigInt {
+    if shift == 0 {
+        return value.clone();
     }
-    if exponent != 0 {
-        value *= f64::from_bits(((exponent + 1023) as u64) << 52);
+    let bits = value.bit_length();
+    if shift > bits + 1 {
+        return crate::bigint::BigInt::zero();
     }
-    value
+    let quotient = value.shr(shift);
+    let product = quotient
+        .shl(shift)
+        .unwrap_or_else(crate::bigint::BigInt::zero);
+    let remainder = value.sub(&product);
+    let half = crate::bigint::BigInt::from_u64(1)
+        .shl(shift - 1)
+        .unwrap_or_else(crate::bigint::BigInt::zero);
+    let order = remainder.cmp(&half);
+    if order == std::cmp::Ordering::Greater
+        || (order == std::cmp::Ordering::Equal && quotient.bit(0))
+    {
+        quotient.add(&crate::bigint::BigInt::from_u64(1))
+    } else {
+        quotient
+    }
+}
+
+/// 精确的整数尾数乘 `2**exponent`，按 IEEE-754 最近偶数舍入成 f64。
+fn round_significand_to_f64(
+    significand: &crate::bigint::BigInt,
+    exponent: i64,
+    negative: bool,
+) -> f64 {
+    let sign_bit = if negative { 1u64 << 63 } else { 0 };
+    if significand.is_zero() {
+        return f64::from_bits(sign_bit);
+    }
+    let bits = significand.bit_length() as i128;
+    let mut highest = bits - 1 + exponent as i128;
+    if highest > 1023 {
+        return f64::from_bits(sign_bit | (0x7ffu64 << 52));
+    }
+    if highest >= -1022 {
+        let shift = bits - 53;
+        let mut rounded = if shift > 0 {
+            round_shift_right(significand, shift as u64)
+        } else {
+            significand
+                .shl((-shift) as u64)
+                .unwrap_or_else(|| significand.clone())
+        };
+        if rounded.bit_length() == 54 {
+            rounded = rounded.shr(1);
+            highest += 1;
+        }
+        if highest > 1023 {
+            return f64::from_bits(sign_bit | (0x7ffu64 << 52));
+        }
+        let packed = rounded.to_u64().unwrap_or(0);
+        let fraction = packed & ((1u64 << 52) - 1);
+        let exponent_bits = (highest + 1023) as u64;
+        f64::from_bits(sign_bit | (exponent_bits << 52) | fraction)
+    } else {
+        // 次正规区：以 2^-1074 为单位做最近偶数舍入；舍入到 2^52 单位即最小正规数。
+        let shift = exponent as i128 + 1074;
+        let units = if shift >= 0 {
+            significand
+                .shl(shift as u64)
+                .unwrap_or_else(|| significand.clone())
+        } else {
+            round_shift_right(significand, (-shift) as u64)
+        };
+        let units = units.to_u64().unwrap_or(1u64 << 52).min(1u64 << 52);
+        f64::from_bits(sign_bit | units)
+    }
 }
 
 /// 解析十六进制浮点串（`float.fromhex` 的实现）。
@@ -351,36 +516,18 @@ fn parse_hex_float(text: &str) -> Option<f64> {
         }
         exponent = text.parse().ok()?;
     }
-    // 尾数：整数部分 ＋ 小数部分（去掉前导零，便于判断长度）
+    // 尾数：整数部分 ＋ 小数部分。用任意精度整数保存精确二进制值，再按 IEEE
+    // 最近偶数舍入到 f64（次正规边界也只能一次舍入，不能先把尾数折成 f64）。
     let digits: String = format!("{integer_text}{fraction_text}");
     let significant = digits.trim_start_matches('0');
-    let mut value = 0.0f64;
-    if significant.len() <= 32 {
-        let mut accumulator: u128 = 0;
-        for character in significant.chars() {
-            accumulator = accumulator.checked_mul(16)? + u128::from(character.to_digit(16)?);
-        }
-        value = accumulator as f64;
-    } else {
-        for character in significant.chars() {
-            value = value * 16.0 + f64::from(character.to_digit(16)?);
-        }
-    }
-    // 尾数为零时任意指数都只给同号零（避免把 `0x0p...` 的指数当溢出）。
-    if value == 0.0 {
+    if significant.is_empty() {
         return Some(f64::from_bits(0).copysign(if negative { -1.0 } else { 1.0 }));
     }
-    // 2 的幂缩放：`2^(exponent - 4×fraction_len)`；次正规指数不能用 `powi`
-    //（`2^-1074` 处 `powi` 会下溢成 0），分块乘精确的 2 的幂并让硬件按 IEEE 舍入。
-    let binary_exponent = exponent - 4 * i64::try_from(fraction_text.len()).ok()?;
-    if binary_exponent > 10_000 {
-        return Some(f64::INFINITY.copysign(if negative { -1.0 } else { 1.0 }));
-    }
-    if binary_exponent < -10_000 {
-        return Some(f64::from_bits(0).copysign(if negative { -1.0 } else { 1.0 }));
-    }
-    value = scale_by_power_of_two(value, binary_exponent);
-    Some(if negative { -value } else { value })
+    let significand = crate::bigint::BigInt::from_str_radix(significant, 16)?;
+    let binary_exponent = exponent.checked_sub(
+        4 * i64::try_from(fraction_text.len()).ok()?,
+    )?;
+    Some(round_significand_to_f64(&significand, binary_exponent, negative))
 }
 
 const DECIMAL_DIGIT_STARTS: [u32; 76] = [
@@ -452,6 +599,18 @@ fn parse_float_text(text: &str) -> Option<f64> {
     Some(if negative { -number } else { number })
 }
 
+/// `float()` 的缓冲输入：bytes／bytearray 以及 memoryview（按视图的偏移与长度取字节）。
+fn float_bytes_source(instance: &Instance, object: NonNull<Header>) -> Option<Vec<u8>> {
+    if let Some(bytes) = instance.bytes_like_value(object) {
+        return Some(bytes);
+    }
+    let (source, _format, _itemsize, offset, nbytes) =
+        crate::builtin_objects::memoryview_fields(instance, object)?;
+    let bytes = crate::builtin_objects::memoryview_source_bytes(instance, source)?;
+    let end = (offset + nbytes).min(bytes.len());
+    Some(bytes[offset.min(end)..end].to_vec())
+}
+
 /// `float()`：`0.0`；`float(<整数>)`：**正确舍入**到最近的 double（溢出报 `OverflowError`，
 /// 消息照实测 `int too large to convert to float`）；`float(<浮点>)`：原值。
 ///
@@ -477,12 +636,18 @@ pub unsafe fn float_new(
                 number
             } else if let Some(number) = instance.float_value(*only) {
                 number
-            }
-            // **`float(字符串)`** ✓（第 695 轮接线 ✗）：`json` 一族靠它 ✓（先前报
-            // "float_new：这个实参形态还没接线（字符串解析等）" ✗）。口径照参照实测 ✓：
-            // 前后空白去掉 ✓；`inf`／`infinity`／`nan` 及其带符号形式 ✓；其余交给 Rust 的 `f64` 解析 ✓
-            // （它与 CPython 一样认 `1e3`／`.5`／`5.` ✓）；解析不了 ⇒ `ValueError` ✓（消息照参照 ✓）。
-            else if let Some(bytes) = instance.wtf8_of(*only) {
+            } else if let Some(method) =
+                crate::executor::attribute::attribute_optional(instance, *only, "__float__")
+                    .ok()
+                    .flatten()
+            {
+                let outcome = crate::executor::call::call_value(instance, method, &[], &[]);
+                unsafe { instance.release_object(method.as_ptr()) };
+                let result = outcome?;
+                let number = float_result_value(instance, result);
+                unsafe { instance.release_object(result.as_ptr()) };
+                number?
+            } else if let Some(bytes) = instance.wtf8_of(*only) {
                 let parsed = std::str::from_utf8(bytes)
                     .ok()
                     .and_then(parse_float_text);
@@ -497,32 +662,10 @@ pub unsafe fn float_new(
                     }
                 }
             } else if instance.complex_value(*only).is_some() {
-                // **`float(复数)`** ✓（task-30／P3-34）：参照**拒绝**（复数不是实数）⇒ 逐字实测文案 ✓
-                // （`float() argument must be a string or a real number, not 'complex'` ✓）。
                 return Err(instance.raise_builtin_error(
                     "TypeError",
                     "float() argument must be a string or a real number, not 'complex'",
                 ));
-            } else if let Some(method) =
-                crate::executor::attribute::attribute_optional(instance, *only, "__float__")
-                    .ok()
-                    .flatten()
-            {
-                // **`float(obj)` 走 `__float__`** ✓（round 66）：`numbers.Rational.__float__` 之类
-                // 是纯 Python 方法（`fractions.Fraction` 继承它 ✓）；先前只认内建数字类型 ✗。
-                let outcome = crate::executor::call::call_value(instance, method, &[], &[]);
-                unsafe { instance.release_object(method.as_ptr()) };
-                let result = outcome?;
-                let Some(number) = instance.float_value(result) else {
-                    let kind = instance.type_name(instance.type_of(result)).to_owned();
-                    unsafe { instance.release_object(result.as_ptr()) };
-                    return Err(instance.raise_builtin_error(
-                        "TypeError",
-                        &format!("__float__ returned non-float (type {kind})"),
-                    ));
-                };
-                unsafe { instance.release_object(result.as_ptr()) };
-                number
             } else if let Some(method) =
                 crate::executor::attribute::attribute_optional(instance, *only, "__index__")
                     .ok()
@@ -549,8 +692,7 @@ pub unsafe fn float_new(
                     ));
                 }
                 number
-            } else if let Some(bytes) = instance.bytes_like_value(*only) {
-                // **`float(b'1.5')`**（参照也收 bytes／bytearray ✓；解析口径同字符串 ✓）。
+            } else if let Some(bytes) = float_bytes_source(instance, *only) {
                 let parsed = std::str::from_utf8(&bytes)
                     .ok()
                     .and_then(parse_float_text);
@@ -565,8 +707,6 @@ pub unsafe fn float_new(
                     }
                 }
             } else {
-                // **其余实参形态 ⇒ 参照的 `TypeError`**（round 131 真缺口）：先前落"未接线" ✗ ⇒
-                // `float(None)` 一类把整个套件 abort 掉（`test_statistics` 实测 type=NoneType ✓）。
                 let kind = instance.type_name(instance.type_of(*only));
                 return Err(instance.raise_builtin_error(
                     "TypeError",
