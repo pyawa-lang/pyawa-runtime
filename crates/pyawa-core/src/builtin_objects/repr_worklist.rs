@@ -533,14 +533,14 @@ pub(crate) fn container_repr(
     object: NonNull<Header>,
     kind: ContainerKind,
 ) -> Result<String, ExecError> {
-    let suspendable = instance
+    let (suspendable, ascii_conversion) = instance
         .current_frame()
         .map(|frame| {
             // SAFETY: 当前帧由执行栈持有，存活。
             let frame = unsafe { &*frame.as_ptr().cast::<crate::frame::Frame>() };
-            frame.native_plan_armed()
+            (frame.native_plan_armed(), frame.pending_ascii_conversion())
         })
-        .unwrap_or(false);
+        .unwrap_or((false, false));
     let mut worklist = match ReprWorklist::start(instance, object, kind)? {
         ReprStart::Worklist(worklist) => worklist,
         ReprStart::Cycle(text) => return Ok(text),
@@ -563,7 +563,7 @@ pub(crate) fn container_repr(
                         // SAFETY: caller 是正在执行本次调用的帧，存活。
                         let caller = unsafe { &*caller.as_ptr().cast::<crate::frame::Frame>() };
                         caller.set_native_plan_armed(false);
-                        caller.set_native_plan(crate::frame::NativePlan::Repr(worklist.pause()));
+                        caller.set_native_plan(crate::frame::NativePlan::Repr(worklist.pause(), ascii_conversion));
                         caller.set_call_completion(crate::frame::CallCompletion::NativeChild);
                         match crate::executor::call::call_callable(
                             instance,
@@ -592,7 +592,7 @@ pub(crate) fn container_repr(
                                 caller.clear_call_completion(instance);
                                 let plan = caller.take_native_plan().expect("刚存过");
                                 let states = match plan {
-                                    crate::frame::NativePlan::Repr(states) => states,
+                                    crate::frame::NativePlan::Repr(states, _) => states,
                                     crate::frame::NativePlan::Key(_)
                                     | crate::frame::NativePlan::Sort(_)
                                     | crate::frame::NativePlan::ChainNext { .. }

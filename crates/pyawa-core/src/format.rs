@@ -78,6 +78,9 @@ pub enum SpecError {
     /// **十进制位数超过 `sys.get_int_max_str_digits()`**（`TS-45` ①）：
     /// 调用点报实测的那句 `ValueError`（消息里带当前上限，故由调用点拼）。
     DigitLimit,
+    /// **宽度／精度超过 C `int` 上限**（round 49）：参照报
+    /// `ValueError: Too many decimal digits in format string`。
+    TooManyDigits,
     /// `.` 后既没有精度数字也没有分组符（参照：`Format specifier missing precision`）。
     MissingPrecision,
     /// 同时指定了 `,` 与 `_` 两种分组符。
@@ -86,6 +89,24 @@ pub enum SpecError {
     GroupingWithLocale(char),
     /// 规格里有多余／非法字符（参照：`Invalid format specifier`）。
     InvalidSpecifier,
+}
+
+/// **解析规格里的十进制数**（宽度／精度）：先按 `usize` 累加，超过 C `int` 上限或溢出
+/// 都归 [`SpecError::TooManyDigits`]（round 49；对照 `format(float, '.%df' % (sys.maxsize+1))`
+/// 的参照报错）。`chars` 由调用方保证全是 ASCII 数字。
+fn parse_decimal(chars: &[char]) -> Result<usize, SpecError> {
+    let mut value: usize = 0;
+    for &character in chars {
+        let digit = (character as u32).wrapping_sub('0' as u32) as usize;
+        value = value
+            .checked_mul(10)
+            .and_then(|current| current.checked_add(digit))
+            .ok_or(SpecError::TooManyDigits)?;
+        if value > i32::MAX as usize {
+            return Err(SpecError::TooManyDigits);
+        }
+    }
+    Ok(value)
 }
 
 /// 解析规格字符串。
@@ -138,11 +159,7 @@ pub fn parse(text: &str) -> Result<Spec, SpecError> {
         // **字符下标 → String**（round 46）：`characters` 是 `Vec<char>`，但 `text` 是字节
         // 串；前面有非 ASCII 填充字符（如 `\u2007<5`）时，字符下标不是合法字节边界 ⇒ 直接
         // `text[..]` 会 panic。数字段只含 ASCII，收集后解析即可。
-        spec.width = characters[width_start..index]
-            .iter()
-            .collect::<String>()
-            .parse::<usize>()
-            .ok();
+        spec.width = Some(parse_decimal(&characters[width_start..index])?);
         // `0` 已经被当作零填充吃掉了；`05` 的 `5` 在这里
     }
     // `[grouping]`（整数部分，精度之前）
@@ -162,12 +179,7 @@ pub fn parse(text: &str) -> Result<Spec, SpecError> {
         }
         if index > precision_start {
             // 同 width：精度数字也按 `characters` 收集，不能拿字符下标切 `text`。
-            spec.precision = characters[precision_start..index]
-                .iter()
-                .collect::<String>()
-                .parse::<usize>()
-                .ok()
-                .or(Some(0));
+            spec.precision = Some(parse_decimal(&characters[precision_start..index])?);
         } else if let Some(character) = characters.get(index) {
             if *character != ',' && *character != '_' {
                 return Err(SpecError::MissingPrecision);

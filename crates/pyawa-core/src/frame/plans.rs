@@ -168,6 +168,15 @@ impl Frame {
         self.call_completion.borrow_mut().take()
     }
 
+    /// **round 49**：当前待消费的文本完成模式是不是 `!a`（ASCII 转义）？
+    /// 给 repr worklist 在挂起前把该标志存进 `NativePlan::Repr` 用。
+    pub(crate) fn pending_ascii_conversion(&self) -> bool {
+        matches!(
+            self.call_completion.borrow().as_ref(),
+            Some(CallCompletion::Text(TextProtocol::Ascii))
+        )
+    }
+
     /// **BC-47**：挂起——把值栈**整体搬进**恢复点，并记下指令指针与异常表游标。
     /// 值栈项的所有权不变（只是换了存放位置），因此不会重复计数。
     pub fn suspend(&self) -> Result<(), FrameError> {

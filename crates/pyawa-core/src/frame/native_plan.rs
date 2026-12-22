@@ -4,7 +4,10 @@ use super::*;
 /// **A-4 P5a-1**：通用"native 多步续跑"计划（driver 只负责子帧返回 → `resume`）。
 pub(crate) enum NativePlan {
     /// A-4 P4b：A-1 `repr` worklist 的元素 dunder 续点。
-    Repr(Vec<crate::builtin_objects::repr_worklist::ReprResume>),
+    ///
+    /// 第二项是 `!a`（ASCII 转义）标志（round 49）：挂起时从调用方的
+    /// `CallCompletion::Text(Ascii)` 捕获，续跑完成时对整段 repr 文本执行转义。
+    Repr(Vec<crate::builtin_objects::repr_worklist::ReprResume>, bool),
     /// A-4 P5b-2a：显式稳定归并的比较阶段（同型脚本 `__lt__` 挂起）。
     #[allow(dead_code)] // P5b-2b 接 stdlib 后构造
     Sort(crate::builtin_objects::key_store::SortJob),
@@ -26,7 +29,7 @@ pub(crate) enum NativePlan {
 impl NativePlan {
     pub(crate) fn for_each_ref(&self, visit: &mut dyn FnMut(*mut Header)) {
         match self {
-            Self::Repr(states) => {
+            Self::Repr(states, _) => {
                 for state in states {
                     state.for_each_ref(visit);
                 }
@@ -46,7 +49,7 @@ impl NativePlan {
 
     pub(crate) fn release(self, instance: &Instance) {
         match self {
-            Self::Repr(states) => {
+            Self::Repr(states, _) => {
                 for state in states {
                     state.release(instance);
                 }
