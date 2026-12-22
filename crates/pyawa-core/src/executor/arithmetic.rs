@@ -235,12 +235,13 @@ pub fn arithmetic_public(
                 }
             }
             "**" => {
-                // 负底数 ＋ 非整数指数在参照里给**复数** ⇒ 本层如实报未实现（不静默给 NaN ✗）
-                if a < 0.0 && b.fract() != 0.0 {
-                    return Err(ExecError::Unsupported {
-                        opcode,
-                        what: "浮点幂：负底数配非整数指数（参照给复数）尚未接线",
-                    });
+                // 零底数的有限负指数 ⇒ 除零；`0.0 ** -inf` 仍按 IEEE 给 inf。
+                if a == 0.0 && b.is_finite() && b < 0.0 {
+                    return Err(instance.raise_builtin_error("ZeroDivisionError", "0.0 cannot be raised to a negative power"));
+                }
+                // 有限负底数 ＋ 有限非整数指数 ⇒ 参照转复数幂（`(-2.0) ** 0.5`）。
+                if a < 0.0 && a.is_finite() && b.is_finite() && b.fract() != 0.0 {
+                    return complex_power(instance, (a, 0.0), (b, 0.0));
                 }
                 a.powf(b)
             }
@@ -601,7 +602,7 @@ fn complex_quotient(a: (f64, f64), b: (f64, f64)) -> (f64, f64) {
 
 /// 复数幂：CPython `_Py_c_pow` 的两条路 ✓ —— 指数是**小整数**（`|n| <= 100` 的整数值）时
 /// 走**重复平方**（结果与参照逐位一致 ✓，`(2+3j)**100` 那种靠它 ✓）；否则走极坐标 ✓。
-fn complex_power(
+pub fn complex_power(
     instance: &Instance,
     base: (f64, f64),
     exponent: (f64, f64),

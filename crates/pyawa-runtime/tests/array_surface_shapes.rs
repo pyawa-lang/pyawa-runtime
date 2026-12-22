@@ -12,17 +12,16 @@
 //!   口径／初始值非可迭代／空初始值三种形态）。
 //!   期望值由**本机 `python3` 3.14.4 跑同一段脚本**取得 ✓（`FACE_EXPECTED` 逐行）。
 //! * **`HONEST_SCRIPT`**：**如实边界**（pyawa 侧钉住；参照侧无对应物 —— 参照真存元素）：
-//!   **只做空数组** —— 带非空初始值构造一律 `NotImplementedError`（消息含"未接线"）；
-//!   元素级方法（`append`／`extend`／`frombytes`／`fromlist`／…共 16 个）**不登记**
-//!   （缺名 = 语义少接线 ✓，如实记）；已登记的 5 个面（`__init__`／`__repr__`／`__len__`／
-//!   `tobytes`／`tolist`）与模块两面（`ArrayType`／`typecodes`）在 ✓。
+//!   `B`／`b` 的 bytes/bytearray 初始化已接真实存储；其余非空初始值仍 `NotImplementedError`
+//!   （消息含"未接线"）；元素级方法（`append`／`extend`／`frombytes`／`fromlist`／…共 16 个）
+//!   **不登记**（缺名 = 语义少接线 ✓，如实记）；已登记的 5 个面（`__init__`／`__repr__`／
+//!   `__len__`／`tobytes`／`tolist`）与模块两面（`ArrayType`／`typecodes`）在 ✓。
 //!
 //! **已知偏差（如实记，不钉参照那侧）**：
 //! - `typecode`／`itemsize` 是**实例属性**（参照是只读 getset ⇒ 本层可写）；类型级
 //!   `array.array.typecode` 描述符**不存在**（只登记实例面）。
 //! - `'u'` 的 `DeprecationWarning` 不打（本层无 warnings 通道）。
-//! - 元素存储未接线 ⇒ `tobytes()` 恒 `b''`、`tolist()` 恒 `[]`（**对象长度恒为 0**，因此这两个
-//!   返回值就是参照对空数组的真值 ✓，不是编数据）。
+//! - 元素存储只接 `B`／`b` 的 bytes/bytearray 初始化；其他非空构造仍如实未接线。
 //! - 原生 `__doc__`：core 统一空串（第 406 轮口径）⇒ `array.array.__doc__` 可读但为空（参照有 C 文档串）。
 
 fn run(name: &str, script: &str) -> String {
@@ -157,7 +156,7 @@ print("module-attrs", hasattr(array, "ArrayType"), hasattr(array, "typecodes"))
 
 /// pyawa 侧期望（非空初始值 ⇒ `NotImplementedError`＋"未接线" ✓；元素级方法缺名 ✓）。
 const HONEST_EXPECTED: &str = r#"initializer !! NotImplementedError True
-initializer-bytes !! NotImplementedError True
+initializer-bytes => returned array array('B', [97, 98, 99])
 empty-ok => returned array array('i')
 missing-methods []
 present-methods ['__len__', '__repr__', 'tobytes', 'tolist']
@@ -170,6 +169,6 @@ fn array_face_matches_reference() {
 }
 
 #[test]
-fn array_element_storage_is_honestly_not_wired() {
+fn array_element_storage_is_honestly_partial() {
     assert_eq!(run("honest", HONEST_SCRIPT), HONEST_EXPECTED);
 }

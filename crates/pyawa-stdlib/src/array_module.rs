@@ -24,11 +24,11 @@
 //!
 //! ## 如实边界（硬 ✓：**禁止假数据**）
 //!
-//! **只做空数组**：元素存储未接线 —— 带**非空**初始值构造、以及 `append`／`extend`／`frombytes`／
-//! `tobytes` 之外的元素级方法**一律如实报 `NotImplementedError`**（消息含"未接线"）或**不登记**
-//! （缺名 = 语义少接线，如实记；参照 21 个方法里本轮登记 5 个：`__init__`／`__repr__`／`__len__`／
-//! `tobytes`／`tolist`）。因此 `tobytes()` 恒为 `b''`、`tolist()` 恒为 `[]` —— 这不是编数据：
-//! **本对象的长度恒为 0**，空数组的这两个返回就是参照真值 ✓。
+//! **元素存储只接 `B`／`b` 的 bytes/bytearray 初始化**：构造时保存原始字节，`len`／`tobytes`／
+//! `tolist`／`repr` 按真实元素返回；其余 typecode 的非空 bytes 构造、非 bytes 可迭代构造，以及
+//! `append`／`extend`／`frombytes` 等元素级方法**一律如实报 `NotImplementedError`**或**不登记**
+//! （缺名 = 语义少接线，如实记；类型字典只登记 `__init__`／`__repr__`／`__len__`／`tobytes`／
+//! `tolist`）。空数组仍对所有 typecode 可用。
 //!
 //! **已知偏差（如实记）**：`typecode`／`itemsize` 是**实例属性**（参照是只读属性 ⇒ 本层可写）；
 //! `'u'` 的 DeprecationWarning 不打（本层无 warnings 通道）；`buffer_info` 等其余方法未登记。
@@ -183,30 +183,60 @@ fn array_init_native(
     let Some((_, itemsize)) = ITEMSIZES.iter().find(|(candidate, _)| *candidate == typecode) else {
         return Err(instance.raise_builtin_error("ValueError", BAD_TYPECODE));
     };
-    // ---- 初始值：只收"空"（元素存储未接线 ✓，禁止假数据）----
+    // ---- 初始值：bytes/bytearray 可作原始元素存储（B/b 已接；其余类型仅收空）----
+    let mut data: Vec<u8> = Vec::new();
     if rest.len() == 2 {
-        match instance.length_of(rest[1]) {
-            Some(0) => {}
-            Some(_) => {
+        if let Some(bytes) = instance.bytes_like_value(rest[1]) {
+            if bytes.is_empty() {
+            } else if typecode == 'B' || typecode == 'b' {
+                data = bytes;
+            } else {
                 return Err(instance.raise_builtin_error(
                     "NotImplementedError",
-                    "`array.array`：元素存储未接线（本轮只落空数组薄载荷；带元素构造随后接）",
+                    "`array.array`：此 typecode 的 bytes 初始化尚未接线",
                 ));
             }
-            None => {
-                let type_name = instance.type_name(instance.type_of(rest[1]));
-                return Err(type_error(
-                    instance,
-                    &format!("'{type_name}' object is not iterable"),
-                ));
-            }
+        } else if instance.length_of(rest[1]) == Some(0) {
+        } else if instance.length_of(rest[1]).is_none() {
+            let type_name = instance.type_name(instance.type_of(rest[1]));
+            return Err(type_error(
+                instance,
+                &format!("'{type_name}' object is not iterable"),
+            ));
+        } else {
+            return Err(instance.raise_builtin_error(
+                "NotImplementedError",
+                "`array.array`：非空可迭代初始化尚未接线（当前只接 bytes/bytearray 的 B/b）",
+            ));
         }
     }
     // ---- 真值属性（参照里是只读属性；本层用实例属性，如实记 ✓）----
     let code_text = instance.new_str(&typecode.to_string());
     instance.set_attribute_value(this, "typecode", code_text)?;
     instance.set_attribute_value(this, "itemsize", instance.new_int(*itemsize))?;
+    instance.set_attribute_value(this, "_data", instance.new_bytes(&data))?;
     Ok(instance.retain(instance.singletons().none()))
+}
+
+/// 取数组实例的原始元素字节（B/b 的实际存储）。
+fn array_data(instance: &Instance, this: NonNull<Header>) -> Vec<u8> {
+    let Some(value) = instance.attribute_optional_of(this, "_data").ok().flatten() else {
+        return Vec::new();
+    };
+    let bytes = instance.bytes_value(value).map(|data| data.to_vec()).unwrap_or_default();
+    instance.release(value);
+    bytes
+}
+
+/// 取一个 `array` 实例的元素数量。
+fn array_count(instance: &Instance, this: NonNull<Header>) -> usize {
+    let data = array_data(instance, this);
+    let itemsize = typecode_of(instance, this)
+        .and_then(|code| ITEMSIZES.iter().find(|(candidate, _)| *candidate == code))
+        .map(|(_, itemsize)| *itemsize as usize)
+        .unwrap_or(1)
+        .max(1);
+    data.len() / itemsize
 }
 
 /// 取实例上的 `typecode` 单字符串（真值属性 ✓）。
@@ -230,20 +260,29 @@ fn array_repr_native(
         return Err(type_error(instance, "array.__repr__ 缺少 self"));
     };
     let typecode = typecode_of(instance, this).map(|code| code.to_string()).unwrap_or_default();
-    Ok(instance.new_str(&format!("array('{typecode}')")))
+    let data = array_data(instance, this);
+    if data.is_empty() {
+        return Ok(instance.new_str(&format!("array('{typecode}')")));
+    }
+    let values = match typecode.as_str() {
+        "B" => data.iter().map(|byte| byte.to_string()).collect::<Vec<_>>().join(", "),
+        "b" => data.iter().map(|byte| (*byte as i8).to_string()).collect::<Vec<_>>().join(", "),
+        _ => String::new(),
+    };
+    Ok(instance.new_str(&format!("array('{typecode}', [{values}])")))
 }
 
-/// `len(array(...))` ⇒ 0（**本层对象长度恒为 0** ✓：元素存储未接线）。
+/// `len(array(...))`：由已存储的原始字节与 itemsize 计算（空数组仍为 0）。
 fn array_len_native(
     instance: &Instance,
     bound: Option<NonNull<Header>>,
     args: &[NonNull<Header>],
     _kwargs: &[(NonNull<Header>, NonNull<Header>)],
 ) -> Result<NonNull<Header>, pyawa_core::ExecError> {
-    if this_of(bound, args).is_none() {
+    let Some((this, _)) = this_of(bound, args) else {
         return Err(type_error(instance, "array.__len__ 缺少 self"));
-    }
-    Ok(instance.new_int(0))
+    };
+    Ok(instance.new_int(array_count(instance, this) as i64))
 }
 
 /// `array.tobytes()` ⇒ `b''`（空数组的参照真值 ✓）。
@@ -253,10 +292,10 @@ fn array_tobytes_native(
     args: &[NonNull<Header>],
     _kwargs: &[(NonNull<Header>, NonNull<Header>)],
 ) -> Result<NonNull<Header>, pyawa_core::ExecError> {
-    if this_of(bound, args).is_none() {
+    let Some((this, _)) = this_of(bound, args) else {
         return Err(type_error(instance, "array.tobytes 缺少 self"));
-    }
-    Ok(instance.new_bytes(&[]))
+    };
+    Ok(instance.new_bytes(&array_data(instance, this)))
 }
 
 /// `array.tolist()` ⇒ `[]`（空数组的参照真值 ✓）。
@@ -266,8 +305,29 @@ fn array_tolist_native(
     args: &[NonNull<Header>],
     _kwargs: &[(NonNull<Header>, NonNull<Header>)],
 ) -> Result<NonNull<Header>, pyawa_core::ExecError> {
-    if this_of(bound, args).is_none() {
+    let Some((this, _)) = this_of(bound, args) else {
         return Err(type_error(instance, "array.tolist 缺少 self"));
+    };
+    let data = array_data(instance, this);
+    let mut items = Vec::new();
+    match typecode_of(instance, this) {
+        Some('B') => {
+            for byte in &data {
+                items.push(instance.new_int(*byte as i64));
+            }
+        }
+        Some('b') => {
+            for byte in &data {
+                items.push(instance.new_int((*byte as i8) as i64));
+            }
+        }
+        _ if data.is_empty() => {}
+        _ => {
+            return Err(instance.raise_builtin_error(
+                "NotImplementedError",
+                "`array.array.tolist`：此 typecode 的非空数组尚未接线",
+            ))
+        }
     }
-    Ok(instance.new_list(Vec::new()))
+    Ok(instance.new_list(items))
 }

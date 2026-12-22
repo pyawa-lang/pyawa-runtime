@@ -58,8 +58,8 @@ pub mod _posixsubprocess_module;
 /// 只导 `PIPE_BUF`＋`select`（**刻意收窄**，见模块头）；`select.select` 调用如实报未接线。
 pub mod select_module;
 /// **`array`**（task-18）：`import multiprocessing` 的下一道 C 模块闸。**薄载荷真做**——
-/// `typecodes`／`array` 类型与空数组构造/`typecode`/`itemsize`/`len`/`repr`/`tobytes`/`tolist`
-/// 语义照参照；元素存储未接线（如实报错，见模块头）。
+/// `typecodes`／`array` 类型、空数组构造与 `B`/`b` 的 bytes 初始化、`typecode`/`itemsize`/
+/// `len`/`repr`/`tobytes`/`tolist` 语义照参照；其余非空构造如实报未接线（见模块头）。
 pub mod array_module;
 pub mod io_module;
 pub mod warnings_module;
