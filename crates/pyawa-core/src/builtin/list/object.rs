@@ -141,6 +141,9 @@ pub unsafe fn list_new(
                 // **任何可迭代对象** ✓：走**一处真相**的 `iter_object` ＋ `advance_iterator` ✓
                 // （`list(迭代器)`／`list(range(…))` 等全靠它 ✓）；这条路给的是**新引用** ✓。
                 borrowed = false;
+                // 参照在迭代前先问 length hint；用户 `__len__`／`__length_hint__` 抛的非
+                // `TypeError` 要在这里原样冒出来（`test_iterlen.test_issue1242657`）。
+                crate::executor::length_hint_precheck(instance, *source)?;
                 let iterator = instance.iter_object(*source)?;
                 loop {
                     match instance.advance_iterator(iterator)? {

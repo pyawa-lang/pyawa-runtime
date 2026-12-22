@@ -5,19 +5,21 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 -->
 # NEXT（2026-12-23 · 保证层语义兼容 100%）
 
-- **HEAD**：`629a02ee`（上一笔）
+- **HEAD**：`e3559db7`（上一笔）
 - **目标**：把「声明应该兼容」的保证层（单线程、纯 Python、已声明 C 模块面）语义兼容推向 100%。
 - **测量口径**：官方 `Lib/test` 397 顶层 `test_*.py`，用 `tools/libtests_testpkg.py` 合并测试包运行；与 CPython 3.14.4 同环境对拍，区分通过／同条件 skip／在册差异／新差异。`Lib/test` 体检只作报告、不作判据（`CM-15`）。
 - **本轮（合并批）**：
-  - `property` 构造改为 CPython 同形：`property.__new__` 只分配空壳，`property.__init__` 接受位置／关键字 `fget`／`fset`／`fdel`／`doc`，实现 `getter_doc` 状态与子类 `__slots__` 下 doc 写入的保留／抛错规则。
-  - `property.__name__` 走真实 getset 描述符（回退 `fget.__name__`、错误传播），`__set_name__` 写入 native name；`property.getter/setter/deleter` 按 CPython `property_copy` 规则复制 doc／保持旧访问器／拷贝名字，并改为通过 `type(old)` 构造新对象（尊重子类 `__new__`）。
-  - 描述符错误文案改用 property 名与接收者类型 qualname（不再用 MRO 扫描名字）；新增 `property_surface.py` 语料（**459/459**）。
-  - 拆分 `builtin/property_meta.rs` 承载构造／拷贝／命名／错误显示，`property.rs` 保留槽位与描述符协议。
-- **里程碑**：对拍 **459/459**；`test_property` **31 tests OK（skipped=2）**（上一轮 21F/4E）；`test_pprint`／`test_abc`／`test_collections`／`test_subclassinit`／`test_operator`／`test_fractions`／`test_decimal`／`test_abstract_numbers`／`test_pow`／`test_float`／`test_math` 等保持通过；`test_iterlen` 11F/2E、`test_copy` 10F/10E、`test_scope` 4F/6E。
-- **已知剩余缺口**：显式两参 `super(type, obj)` 仍未接线；`builtins.enumerate` 仍是函数（非类型，`test_enumerate` 子类／pickle 待补）；`operator.attrgetter`／`itemgetter` 仍是原生 method 形态；`reversed`、dict value/item 与 `repeat` 的类型级 `__length_hint__` 未注册；`property` 精确类型仍借引擎实例字典存 doc/name（CPython exact property 无 `__dict__`），`property.__doc__` 类文档仍为空；`test_iterlen`／`test_copy`／`test_scope`／`test_codeop` 仍有失败。
-- **官方 survey（报告级）**：**397/397 已跑**：`ok` **93（23.4%）**、`runtime` 249、`unimplemented` 42、`timeout` 11、`syntax` 2；可编译（非语法错）**395/397＝99.5%**。后半段切片用 `--timeout 60`；`test_largefile.py`／`test_zipfile64.py` 按 `timeout` 记；`test_math.py` 官方压力测试超时但自定义 runner 87 项全绿；`test_iter.py` 为需求级超时（`test_iter_big_range`）。
-- **下一批候选**：`test_iterlen.py`（余下 length_hint／deque 反向／集合变更检测）、`test_copy.py`（10F/10E）、`test_scope.py`（4F/6E）、`test_codeop.py`（3F/2E，code 对象相等／不完整输入／SyntaxWarning）、`test_enumerate.py`（暴露 `enumerate` 类型＋`__new__`／`__reduce__`／子类）、显式两参 `super`。
+  - 迭代器**类型级 `__length_hint__`** 补齐：`repeat`／`list_reverseiterator`／`reversed`／惰性 `dict_valueiterator`／`dict_itemiterator`／新增的 deque 迭代器；类型注册抽成 `install_iterator_length_hint`（惰性 dict 视图迭代器同一入口）。
+  - `list()`／`list.extend`／`bytearray.extend` 迭代前走 `length_hint_precheck`：`__len__`／`__length_hint__` 抛出的非 `TypeError` 原样传播（`BadLen`／`BadLengthHint` 用例）。
+  - `set` 迭代器按长度守卫（与参照实测一致：同尺寸 `remove`+`add` 不打断）；`deque` 引入**结构版本** `DequeObject.version`（`append`／`pop`／`rotate`／`extend`／`clear`／`insert`／`remove` 等 +1；单元素 `d[i] = v` 不 +1），迭代器创建时记版本、推进时比对，报 `RuntimeError: deque mutated during iteration`。
+  - 新增 `_deque_iterator`／`_deque_reverse_iterator` 类型，`iter(deque)`、`deque.__iter__`、`reversed(deque)` 改用真迭代器（先前是快照列表）；`deque.pop`／`popleft` 等结构变更打断迭代。`list_reverseiterator` 补"列表缩短 ⇒ 永久耗尽"。
+  - 拆分 `iter_advance/reversed.rs`（反向／deque 推进分支）以守住单文件 800 行闸门。
+  - 新增 `iterator_len_surface.py` 语料（**460/460**）。
+- **里程碑**：对拍 **460/460**；`test_iterlen` **22 tests OK**（上一轮 11F/2E）；`test_collections`／`test_dict`／`test_tuple`／`test_contains`／`test_property`／`test_operator` 等保持通过；`test_list` 仍 1E、`test_yield_from` 2F/2E、`test_codeop` 3F/2E、`test_copy` 10F/10E、`test_scope` 4F/6E。
+- **已知剩余缺口**：显式两参 `super(type, obj)` 未接线；`builtins.enumerate` 仍是函数（非类型）；`operator.attrgetter`／`itemgetter` 仍是原生 method 形态；`deque.__reversed__`／`deque.__setitem__` 等属性面尚未暴露；`property` 精确类型仍借引擎实例字典存 doc/name，`property.__doc__` 类文档仍为空；`test_deque` 仍旧 fatal stack overflow（未定位）；`test_yield_from` 的 non-generator throw/close PEP 380 路由、`frame.f_lasti` 等缺口仍在；`test_set`／`test_iter` 仍超时。
+- **官方 survey（报告级）**：**397/397 已跑**：`ok` **94（23.7%）**、`runtime` 248、`unimplemented` 42、`timeout` 11、`syntax` 2；可编译（非语法错）**395/397＝99.5%**。后半段切片用 `--timeout 60`；`test_largefile.py`／`test_zipfile64.py` 按 `timeout` 记；`test_math.py` 官方压力测试超时但自定义 runner 87 项全绿；`test_iter.py` 为需求级超时（`test_iter_big_range`）；`test_set.py` 仍超时（跑到 `test_hash_effectiveness` 附近，见记录）。
+- **下一批候选**：`test_yield_from.py`（non-generator `throw`/`close` + `f_lasti` + StopIteration.value）、`test_codeop.py`（不完整输入分类＋code 对象相等＋SyntaxWarning）、`test_scope.py`、`test_enumerate.py`（暴露 `enumerate` 类型）、显式两参 `super`。
 - **已同步**：`Lib/` 804 个文件；判据① import **508/628＝80.9%**。
 - **剩余 .py**：`ctypes/` 6 个（`CM-17` 未提供）；`plistlib.py`（bytes 字面量转义）与 `test/typinganndata/ann_module695.py`（PEP 695 `*Ts`）待编译器。
-- **验证**：`lib_compile` 全量通过；`check.py` 20/20；`slowcheck --release` 十二项全绿；对拍 **459/459**。
-- **工具注记**：编译器修复后旧的 `.pyac` 可能复用（本轮 `test_property` 需清掉对应缓存再跑）；release CLI 可导入 `test.test_math`，自定义 runner 排除资源压力测试 `test_sumprod_stress`。
+- **验证**：`lib_compile` 全量通过；`check.py` 20/20；`slowcheck --release` 十二项全绿（墙钟 890s）；对拍 **460/460**。
+- **工具注记**：编译器修复后旧的 `.pyac` 可能复用（本轮 `test_iterlen`／`test_range` 需清对应缓存再跑）；`run_named_verbose.py` 对 `test_itertools.py` 的 `load_tests` 只跑 doctest（0 tests），该套件改用 survey harness；deque 同尺寸 `remove`+`add` 与 `d[i] = v` 的迭代行为已按参照实测对齐。

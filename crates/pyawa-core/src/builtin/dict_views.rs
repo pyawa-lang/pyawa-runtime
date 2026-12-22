@@ -265,6 +265,9 @@ fn view_iterator_type(instance: &Instance, name: &'static str) -> Option<NonNull
     if let Some(object_type) = instance.hot_type(HotId::Object) {
         let _ = instance.register_bases(ty, vec![object_type]);
     }
+    // **类型级 `__length_hint__`**（round 41）：`operator.length_hint` 按
+    // `type(obj).__length_hint__` 取方法；惰性建的 value／item 迭代器也要有。
+    crate::builtin_objects::install_iterator_length_hint(instance, ty);
     // **不往 `builtins` 命名空间塞惰性迭代器类型**（round 87，理由同上 ✓）：pickle 的
     // `__reduce__` 交 `(iter, ([快照],))`，不按名字找回类型 ✓。
     Some(ty)

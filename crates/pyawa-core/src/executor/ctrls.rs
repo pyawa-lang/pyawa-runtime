@@ -278,6 +278,10 @@ pub(crate) fn iterator_type_for(
         // `'frozenset' object is not iterable` ✗ —— `_collections_abc` 的注册那一套会迭代基类集合 ✓，
         // 元类路径一打通就当场踩到 ✓）。
         "set_iterator"
+    } else if subtype_of("deque") {
+        // **`collections.deque`**（round 41）：参照的迭代器是 `collections._deque_iterator`；
+        // 载荷 `IteratorObject`（target=deque, index 递增）＋ 长度守卫。
+        "_deque_iterator"
     } else if instance.singletons().str_type() == ty {
         "str_ascii_iterator"
     } else if subtype_of("bytes") {

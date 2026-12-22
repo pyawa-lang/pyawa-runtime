@@ -83,6 +83,8 @@ hot_ids! {
     DictValues => "dict_values",
     DefaultDict => "defaultdict",
     SetIterator => "set_iterator",
+    DequeIterator => "_deque_iterator",
+    DequeReverseIterator => "_deque_reverse_iterator",
     // 线程／上下文／typing 面
     Lock => "lock",
     ThreadHandle => "_ThreadHandle",

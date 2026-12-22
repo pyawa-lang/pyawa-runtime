@@ -684,6 +684,9 @@ pub(crate) fn bytearray_extend_native(
         return Err(crate::ExecError::Unsupported { opcode: 0, what: "bytearray.extend 拿到了别的类型" });
     };
     let value = args.first().copied().ok_or(crate::ExecError::Unsupported { opcode: 0, what: "bytearray.extend 要一个实参" })?;
+    // 参照的 `bytearray.extend` 同样先问 length hint（round 41）：用户 `__len__`／
+    // `__length_hint__` 抛的非 `TypeError` 要原样冒出来（`test_iterlen.test_issue1242657`）。
+    crate::executor::length_hint_precheck(instance, value)?;
     // **缓冲协议快路**（round 91，性能修 ✗）：`Lib/_pyio.py` 的 `BufferedWriter.write` 是
     // `self._write_buf.extend(memoryview(b))` ✓ —— 先前走 `sequence_items` 的**通用迭代**
     // （逐元素走 Python 协议）⇒ 100 KB 要 0.27 s ✗（`test_bufio` 因此 >200 s、超出调查器超时 ✓）。

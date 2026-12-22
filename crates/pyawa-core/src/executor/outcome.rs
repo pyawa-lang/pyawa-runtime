@@ -180,7 +180,7 @@ pub(crate) fn push_container<T: crate::header::PyObject>(
 }
 
 /// 迭代器类型的名字（**照探测表取**；`str` 的迭代器在这台机器上叫 `str_ascii_iterator`）。
-pub(crate) const ITERATOR_TYPE_NAMES: [&str; 37] = [
+pub(crate) const ITERATOR_TYPE_NAMES: [&str; 39] = [
     // **`reversed`** ✓（第 727 轮）：通用反向迭代器（序列协议 ✓）。
     "reversed",
     "tuple_iterator",
@@ -213,6 +213,10 @@ pub(crate) const ITERATOR_TYPE_NAMES: [&str; 37] = [
     "dict_itemiterator",
     "dict_valueiterator",
     "set_iterator",
+    // **`collections.deque` 的两个迭代器**：与 ref 同名（`collections._deque_iterator`／
+    // `collections._deque_reverse_iterator`；本层类型名只取短名）。
+    "_deque_iterator",
+    "_deque_reverse_iterator",
     // `itertools` 的（Pyawa 专有类型，`SPEC-c-modules.md` §5.2.6）
     "count",
     "repeat",
@@ -239,6 +243,8 @@ pub(crate) const ITERATOR_TYPE_NAMES: [&str; 37] = [
 pub(crate) const DEDICATED_ITERATOR_TYPE_NAMES: &[&str] = &[
     "list_reverseiterator",
     "reversed",
+    "_deque_iterator",
+    "_deque_reverse_iterator",
     "count",
     "repeat",
     "islice",

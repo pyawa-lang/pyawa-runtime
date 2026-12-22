@@ -238,6 +238,40 @@ impl Instance {
         .cast::<Header>()
     }
 
+    /// 造一个 `collections.deque` 迭代器（**新引用**）。
+    ///
+    /// `target` 是**借用**入参：构造器自己新增一份引用。`reverse` 为真时返回
+    /// `_deque_reverse_iterator`（`index` 从长度向 0 递减），否则是 `_deque_iterator`
+    /// （`index` 从 0 递增）。创建时即武装长度守卫 ⇒ 迭代中 deque 长度一变在下一次推进报
+    /// `RuntimeError: deque mutated during iteration`（参照口径）。
+    pub fn new_deque_iterator(
+        &self,
+        target: NonNull<Header>,
+        reverse: bool,
+    ) -> NonNull<Header> {
+        let length = self.length_of(target).unwrap_or(0);
+        // SAFETY: 调用方只传 deque 族实例（类型身份已在入口核对）。
+        let version = unsafe { &*target.as_ptr().cast::<crate::builtin_objects::DequeObject>() }.version();
+        let ty = self
+            .hot_type(if reverse {
+                HotId::DequeReverseIterator
+            } else {
+                HotId::DequeIterator
+            })
+            .expect("引导期已登记 deque 迭代器类型");
+        // SAFETY: 调用方保证 target 存活。
+        unsafe { self.incref_object(target.as_ptr()) };
+        let index = if reverse { length } else { 0 };
+        let iterator = self.alloc(crate::builtin_objects::IteratorObject::new(
+            ty,
+            target,
+            core::cell::Cell::new(index),
+        ));
+        // SAFETY: iterator 刚分配、本函数独占；set_index/守卫字段都在载荷内。
+        iterator.get().arm_version_guard(version);
+        iterator.into_raw().cast::<Header>()
+    }
+
     /// 造一个 `itertools.islice` 迭代器（**新引用**）。
     ///
     /// **借用**入参（构造器自己加一份引用）——三个 `itertools` 构造器统一这条约定，

@@ -46,7 +46,7 @@ pub unsafe fn deque_new(
             }
         }
     }
-    let deque = instance.alloc(DequeObject::new(class, RefCell::new(Vec::new()), Cell::new(maxlen)));
+    let deque = instance.alloc(DequeObject::new(class, RefCell::new(Vec::new()), Cell::new(maxlen), Cell::new(0)));
     if let Some(iterable) = iterable {
         // **摊开可迭代对象**（round 86：走迭代器协议 ✓，见 `deque_extend_from_iterable`）
         deque_extend_from_iterable(instance, deque.get(), iterable, false)?;
@@ -212,6 +212,7 @@ pub(crate) unsafe fn deque_pop_native(
         return Err(instance.raise_builtin_error("IndexError", "pop from an empty deque"));
     };
     drop(items);
+    object.bump_version();
     let _ = owner;
     // **交出新引用**（`release_object` 会减一份 ✓ ⇒ 这里先给调用方加一份 ✓）
     // SAFETY: value 由本对象持有 ✓。
@@ -235,6 +236,7 @@ pub(crate) unsafe fn deque_popleft_native(
     }
     let value = items.remove(0);
     drop(items);
+    object.bump_version();
     // SAFETY: 同上。
     unsafe { instance.incref_object(value.as_ptr()) };
     unsafe { instance.release_object(value.as_ptr()) };
@@ -315,6 +317,7 @@ pub(crate) unsafe fn deque_clear_native(
     let (object, _) = deque_self!(instance, bound, _args, "clear");
     // **先取出、后释放** ✓（可变借用不横跨 `release_object` ✓ —— 第 148 轮的教训 ✓）
     let taken: Vec<NonNull<Header>> = core::mem::take(&mut *object.items.borrow_mut());
+    object.bump_version();
     for value in taken {
         // SAFETY: 该引用由本对象持有。
         unsafe { instance.release_object(value.as_ptr()) };
@@ -342,6 +345,9 @@ pub(crate) unsafe fn deque_rotate_native(
         let shift = steps.rem_euclid(length as i64) as usize;
         items.rotate_right(shift);
     }
+    drop(items);
+    // 参照实测：`rotate(0)` 也会打断迭代；这里只在真正调用时 +1（与是否移动无关）。
+    object.bump_version();
     Ok(instance.retain(instance.singletons().none()))
 }
 /// `deque.count(x)` ✓（按值相等 ✓）。
@@ -388,6 +394,7 @@ pub(crate) unsafe fn deque_remove_native(
     };
     let value = items.remove(position);
     drop(items);
+    object.bump_version();
     // SAFETY: 该引用由本对象持有 ⇒ 交还实例 ✓。
     unsafe { instance.release_object(value.as_ptr()) };
     Ok(instance.retain(instance.singletons().none()))
@@ -451,6 +458,7 @@ pub(crate) unsafe fn deque_insert_native(
         // SAFETY: 同上。
         unsafe { instance.release_object(dropped.as_ptr()) };
     }
+    object.bump_version();
     Ok(instance.retain(instance.singletons().none()))
 }
 /// `deque.copy()` ✓（**浅拷贝** ✓ —— 元素引用各加一份 ✓）。
@@ -468,6 +476,7 @@ pub(crate) unsafe fn deque_copy_native(
         deque_type,
         RefCell::new(Vec::new()),
         Cell::new(object.raw_maxlen()),
+        Cell::new(0),
     ));
     for value in items {
         // SAFETY: value 由原对象持有 ⇒ 新增一份 ✓。
@@ -530,8 +539,8 @@ fn deque_len_native(
     Ok(instance.new_int(object.len() as i64))
 }
 
-/// `deque.__iter__`（round 114）：交**快照列表**的迭代器 ✓（`pprint._format_items` 只迭代一次 ✓；
-/// 活体 deque 迭代器再补 ✓ —— 如实登记）。
+/// `deque.__iter__`：交持有 deque 本体的 `_deque_iterator`（round 41 起；先前是快照列表
+/// 迭代器，迭代中修改 deque 不报错 ✗）。长度守卫由 [`Instance::new_deque_iterator`] 武装。
 fn deque_iter_native(
     instance: &Instance,
     bound: Option<NonNull<Header>>,
@@ -542,17 +551,7 @@ fn deque_iter_native(
     let Some(this) = receiver else {
         return Err(instance.raise_builtin_error("TypeError", "deque.__iter__ 缺少 self"));
     };
-    // SAFETY: 本类型族载荷。
-    let object = unsafe { &*this.as_ptr().cast::<DequeObject>() };
-    let items: Vec<NonNull<Header>> = object
-        .items()
-        .into_iter()
-        .map(|item| instance.retain(item))
-        .collect();
-    let snapshot = instance.new_list(items);
-    let iterator = instance.iter_object(snapshot);
-    instance.release(snapshot);
-    iterator
+    Ok(instance.new_deque_iterator(this, false))
 }
 
 /// **把 `deque.__init__` 挂进类型命名空间**（round 114）：必须等 `builtin_function_or_method`

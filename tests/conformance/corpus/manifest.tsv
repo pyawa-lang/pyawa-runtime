@@ -469,3 +469,4 @@ method_call_checks.py	python	a,b,c,d,e,f,g,h	-	-
 frame_pool_checks.py	python	a,b,c	-	-
 abc_surface.py	python	a,b,c,d,e,f,g,h,i,j,k	-	-
 property_surface.py	python	a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p	-	-
+iterator_len_surface.py	python	a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p,q,r,s	-	-
