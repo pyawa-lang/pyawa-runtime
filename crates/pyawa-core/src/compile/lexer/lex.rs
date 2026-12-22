@@ -52,6 +52,10 @@ pub(crate) fn lex(source: &str, mode: Mode) -> Result<Lexed, CompileError> {
                         width = (width / 8 + 1) * 8;
                         index += 1;
                     }
+                    '\u{000c}' => {
+                        // form feed 是空白，但不计入缩进宽度（CPython 口径）。
+                        index += 1;
+                    }
                     _ => break,
                 }
             }
@@ -130,7 +134,7 @@ pub(crate) fn lex(source: &str, mode: Mode) -> Result<Lexed, CompileError> {
         match character {
             // **制表符当空白**（行内）：缩进判定在上面的 `at_line_start` 已按 tabstop 归一 ✓
             // ⇒ 这里照空格处理 ✓（注释行／续行里也会出现它 ✓）。
-            ' ' | '\r' | '\t' => index += 1,
+            ' ' | '\r' | '\t' | '\u{000c}' => index += 1,
             '\n' => {
                 if depth > 0 {
                     // 隐式续行里的物理换行不进词法流（CPython 的 `NL` ✓）——但**记一笔**，
