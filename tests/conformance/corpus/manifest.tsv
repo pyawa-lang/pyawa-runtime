@@ -110,6 +110,7 @@ exception_protocol_surface.py	python	a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p	-	-
 source_encoding_bytes.py	python	a,b,c,d,e,f	-	-
 positional_only_surface.py	python	a,b,c,d,e,f	-	-
 scope_syntax_surface.py	python	a,b,c,d,e,f,g	-	-
+tuple_surface.py	python	a,b,c,d,e,f,g,h	-	-
 class_with_object.py	python	-	-	-
 rust_modules_import.py	python	-	-	-
 errno_module.py	python	-	-	-

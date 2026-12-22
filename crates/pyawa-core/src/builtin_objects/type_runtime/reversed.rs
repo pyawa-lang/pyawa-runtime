@@ -47,7 +47,14 @@ pub fn reversed_new(
         instance.type_name(instance.type_of(target)).as_str(),
         "tuple" | "list" | "str" | "range" | "bytes" | "bytearray"
     );
-    let has_getitem = crate::executor::attribute::attribute_optional(instance, target, "__getitem__")?.is_some();
+    let has_getitem = match crate::executor::attribute::attribute_optional(instance, target, "__getitem__")? {
+        Some(method) => {
+            // SAFETY: method 是新引用；只问存在性，不留底层对象。
+            unsafe { instance.release_object(method.as_ptr()) };
+            true
+        }
+        None => false,
+    };
     let length = instance.length_with_protocol(target).ok().flatten();
     let Some(length) = length.filter(|_| builtin_sequence || has_getitem) else {
         let name = instance.type_name(instance.type_of(target));

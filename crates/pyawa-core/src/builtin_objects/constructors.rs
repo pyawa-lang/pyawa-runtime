@@ -175,6 +175,12 @@ pub unsafe fn tuple_new(
             .into_raw()
             .cast::<Header>());
     };
+    // **`tuple(元组)`**：精确 tuple 直接返回同一个对象（CPython 快路；子类仍造新实例）。
+    if class == tuple_type && instance.type_of(*source) == tuple_type {
+        // SAFETY: source 由调用方保证存活；返回新增引用。
+        unsafe { instance.incref_object(source.as_ptr()) };
+        return Ok(*source);
+    }
     // **`tuple(可迭代)`**（第 184 轮，与 `list_new` 同款 ✓）：容器走快路 ✓，其余走
     // **`iter_object` ＋ `advance_iterator`**（**一处真相** ✓）。
     let mut items: Vec<NonNull<Header>> = Vec::new();
@@ -227,7 +233,7 @@ pub unsafe fn tuple_new_native(
     instance: &Instance,
     bound: Option<NonNull<Header>>,
     args: &[NonNull<Header>],
-    _kwargs: &[(NonNull<Header>, NonNull<Header>)],
+    kwargs: &[(NonNull<Header>, NonNull<Header>)],
 ) -> Result<NonNull<Header>, crate::ExecError> {
     // **`tuple.__new__` 是 staticmethod 语义** ✓：`tuple.__new__(cls, iterable)` 的 `cls` 是**第一个显式实参** ✓。
     // **两条派发形态都要认** ✓（task-14 尾巴 ✓）：
@@ -257,6 +263,25 @@ pub unsafe fn tuple_new_native(
             "tuple.__new__(X): X is not a type object",
         ));
     };
+    // 参照：`tuple.__new__` 不接受多于一个位置实参；只有子类自己定义了 `__init__` 时，
+    // 关键字实参才留给 `__init__`（`test_tuple.test_keywords_in_subclass` 钉住）。
+    if rest.len() > 1 {
+        return Err(instance.raise_builtin_error(
+            "TypeError",
+            &format!("tuple expected at most 1 argument, got {}", rest.len()),
+        ));
+    }
+    if !kwargs.is_empty() {
+        let object_type = instance.hot_type(HotId::Object).expect("object 已登记");
+        let has_custom_init = instance.type_lookup(class, "__init__")
+            != instance.type_lookup(object_type, "__init__");
+        if !has_custom_init {
+            return Err(instance.raise_builtin_error(
+                "TypeError",
+                "tuple() takes no keyword arguments",
+            ));
+        }
+    }
     unsafe { tuple_new(class, rest, instance) }
 }
 
