@@ -757,6 +757,9 @@ pub(crate) fn attr_write_hit(
         return None;
     }
     let ty = instance.type_of(object);
+    if !instance.type_slot_allows_write(ty, name) {
+        return None;
+    }
     let mapping = crate::executor::protocol::instance_attributes(instance, object)?;
     if !instance.hot_type_is(HotId::Dict, instance.type_of(mapping)) {
         return None;
