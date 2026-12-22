@@ -6,6 +6,10 @@ use super::*;
 
 mod bindings;
 pub(crate) use bindings::*;
+mod class_names;
+pub(crate) use class_names::*;
+mod module_globals;
+pub(crate) use module_globals::*;
 mod lambda;
 pub(crate) use lambda::*;
 mod locals;

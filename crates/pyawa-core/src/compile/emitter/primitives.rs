@@ -41,6 +41,14 @@ impl Emitter {
         if self.global_names.iter().any(|item| item == name) {
             let index = self.intern_name(name);
             self.emit_indexed(span, "STORE_GLOBAL", index);
+        } else if self.kind == ScopeKind::Class
+            && !self.class_nonlocals.iter().any(|item| item == name)
+        {
+            // **类体的普通赋值是 class Namespace 项**（round 44）：即使同名名字被方法捕获而
+            // 出现在类体 freevars 里，也不能写进 cell（`test_scope.testLocalsClass`：
+            // `class C: x = 12; def m(self): return x` 的 `C.x` 必须还在类字典里）。
+            let index = self.intern_name(name);
+            self.emit_indexed(span, "STORE_NAME", index);
         } else if let Some(slot) = self.deref_slot(name) {
             // **cell／自由变量要走 `STORE_DEREF`**（第 343 轮真 bug 修 ✗）：先前这一支**漏了**
             // ✗ ⇒ 名字是 cell（被内层函数闭包捕获 ✓）时落到最后的 `STORE_NAME` ✗ ⇒ 在**函数**帧里
@@ -71,6 +79,17 @@ impl Emitter {
         if self.global_names.iter().any(|item| item == name) {
             let index = self.intern_name(name);
             self.emit_indexed(span, "DELETE_GLOBAL", index);
+        } else if self.kind == ScopeKind::Class
+            && self.class_nonlocals.iter().any(|item| item == name)
+        {
+            // 类体 `nonlocal x; del x` 删的是外层 cell（round 44；没有 nonlocal 的 `del x`
+            // 仍是 class Namespace 的 `DELETE_NAME`，见 `testClassNamespaceOverridesClosure`）。
+            if let Some(slot) = self.deref_slot(name) {
+                self.emit_indexed(span, "DELETE_DEREF", slot);
+            } else {
+                let index = self.intern_name(name);
+                self.emit_indexed(span, "DELETE_NAME", index);
+            }
         } else if self.kind == ScopeKind::Function {
             if self.unit.varnames.iter().any(|item| item == name) {
                 let slot = self.slot_of(name);

@@ -3,6 +3,21 @@
 use super::*;
 /// 读 **cell 槽第 `slot` 格**那个 cell 的值（**新引用**交给调用方）——`LOAD_DEREF` 与本轮新增的
 /// `LOAD_FROM_DICT_OR_DEREF` 的兜底路**共用这一处真相**（第 267 轮的诊断在此保留 ✓）。
+fn missing_cell_value(instance: &Instance, frame: &Frame, code: &CodeObject, slot: usize) -> ExecError {
+    let name = localsplus_name(code, slot);
+    // 参照 3.14：本地 cell 未绑定／已 `del` ⇒ `UnboundLocalError`；自由变量 ⇒ `NameError`。
+    if frame.slot_kind(slot) == crate::code::SlotKind::Free {
+        let message = format!(
+            "cannot access free variable '{name}' where it is not associated with a value in enclosing scope"
+        );
+        instance.raise_builtin_error("NameError", &message)
+    } else {
+        let message =
+            format!("cannot access local variable '{name}' where it is not associated with a value");
+        instance.raise_builtin_error("UnboundLocalError", &message)
+    }
+}
+
 pub(crate) fn load_deref_value(
     instance: &Instance,
     frame: &Frame,
@@ -11,29 +26,13 @@ pub(crate) fn load_deref_value(
 ) -> Result<NonNull<Header>, ExecError> {
     let cell = match frame.cell(slot) {
         Ok(Some(cell)) => cell,
-        Ok(None) => {
-            // **诊断升级 ＋ 更接近参照** ✓（第 267 轮）：参照在同样情形给 `NameError` ✓
-            // ⇒ 把 **cell 名字**与**作用域**一起报出来 ✓（先前只说"cell 是空的" ✗ ⇒ 无从下手 ✓）。
-            let name = localsplus_name(code, slot);
-            let message = format!(
-                "cannot access free variable '{name}' where it is not associated with a value yet（作用域 {} ✓ 指令 {} ✓）",
-                code.name(),
-                frame.instruction_pointer()
-            );
-            return Err(instance.raise_builtin_error("NameError", &message));
-        }
+        Ok(None) => return Err(missing_cell_value(instance, frame, code, slot)),
         Err(error) => return Err(ExecError::Frame(error)),
     };
     // SAFETY: cell 由帧的 cell 槽持有，存活。
     let object = unsafe { &*cell.as_ptr().cast::<crate::cell::CellObject>() };
     let Some(value) = object.value() else {
-        let name = localsplus_name(code, slot);
-        let message = format!(
-            "cannot access free variable '{name}' where it is not associated with a value yet（作用域 {} ✓ 指令 {} ✓）",
-            code.name(),
-            frame.instruction_pointer()
-        );
-        return Err(instance.raise_builtin_error("NameError", &message));
+        return Err(missing_cell_value(instance, frame, code, slot));
     };
     // SAFETY: 值由 cell 持有，存活。
     unsafe { instance.incref_object(value.as_ptr()) };

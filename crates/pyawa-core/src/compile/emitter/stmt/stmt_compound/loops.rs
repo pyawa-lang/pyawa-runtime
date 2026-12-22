@@ -163,6 +163,9 @@ impl Emitter {
                             // **cell／free 目标同元组解包那条** ✗（槽里是 cell 对象 ✓ ⇒ 不能 `STORE_FAST`）。
                             && self.deref_slot(first).is_none()
                             && self.deref_slot(second).is_none()
+                            // `global` 目标不能融成 `STORE_FAST_STORE_FAST`（round 44）。
+                            && !self.global_names.iter().any(|item| item == first)
+                            && !self.global_names.iter().any(|item| item == second)
                         {
                             let slot0 = self.slot_of(first);
                             let slot1 = self.slot_of(second);
@@ -210,6 +213,11 @@ impl Emitter {
                             // ＋ `STORE_DEREF 2 x` ✓）；融合路（`STORE_FAST_LOAD_FAST`）对 cell 也不成立 ✓。
                             if let Some(deref) = self.deref_slot(target) {
                                 self.emit_indexed(*target_span, "STORE_DEREF", deref);
+                            } else if self.global_names.iter().any(|item| item == target) {
+                                // `global x; for x in …`：目标写全局（round 44；`global_import`
+                                // 的 for-target 测试因本轮 `LOAD_GLOBAL` 严格化暴露了这条旧缺口）。
+                                let index = self.intern_name(target);
+                                self.emit_indexed(*target_span, "STORE_GLOBAL", index);
                             } else {
                             let slot = self.slot_of(target);
                             // **超指令融合**（第 140 轮实测：生成器体 `for i in .0: yield i` ⇒

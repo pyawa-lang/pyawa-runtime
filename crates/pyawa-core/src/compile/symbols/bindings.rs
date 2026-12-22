@@ -448,9 +448,9 @@ pub(crate) fn analyze_cells(
         } = def
         {
             let probe_qualname = format!("{qualname}.{name}");
-            // **类体里的方法 `nonlocal`**（round 117）：先收需求（类作用域不是目标，外层函数
-            // 要据此建 cell ✓；探针编译是否成功不影响这一条 ✓）。
+            // 类体自身与其中方法的 `nonlocal`：外层函数据此建 cell（round 117/44）。
             collect_nested_scope_nonlocals(body, &mut demanded);
+            collect_nonlocals(body, &mut demanded);
             if let Ok(probe) = compile_class_scope(
                 name,
                 &probe_qualname,

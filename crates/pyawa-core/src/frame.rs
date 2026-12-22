@@ -43,6 +43,7 @@ pub(crate) use pool::*;
 mod frame;
 pub use frame::{Frame};
 mod methods;
+mod locals;
 mod plans;
 mod traverse;
 pub(crate) use traverse::*;

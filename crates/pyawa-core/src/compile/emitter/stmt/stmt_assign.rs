@@ -356,8 +356,24 @@ impl Emitter {
                         // 先前落到 `LOAD_NAME`／`STORE_NAME` ✗ ⇒ **函数帧没有命名空间** ⇒ 实测
                         // `帧操作失败`／`LOAD_NAME 需要命名空间帧` ✓（`Lib/functools.py` 的
                         // `_lru_cache_wrapper` 一族就卡在这 ✓）。
-                        let deref = self.deref_slot(name);
-                        if let Some(slot) = deref {
+                        let is_global = self.global_names.iter().any(|item| item == name);
+                        let class_namespace = self.kind == ScopeKind::Class
+                            && !is_global
+                            && !self.class_nonlocals.iter().any(|item| item == name);
+                        let deref = if is_global || class_namespace {
+                            None
+                        } else {
+                            self.deref_slot(name)
+                        };
+                        if is_global {
+                            let index = self.intern_name(name);
+                            self.emit_shifted(*name_span, "LOAD_GLOBAL", index << 1);
+                        } else if class_namespace {
+                            // `class C: x += 1` 是 class Namespace 项（不是闭包）；`nonlocal x`
+                            // 例外，仍走下面的 `LOAD_DEREF`（`test_scope.testNonLocalClass`）。
+                            let index = self.intern_name(name);
+                            self.emit_indexed(*name_span, "LOAD_NAME", index);
+                        } else if let Some(slot) = deref {
                             self.emit_indexed(*name_span, "LOAD_DEREF", slot);
                         } else if self.kind == ScopeKind::Function
                             && self.unit.varnames.iter().any(|item| item == name)
@@ -377,7 +393,13 @@ impl Emitter {
                         // **`TS-47`／`BC-65`**：`x += v` 的结果同样要过已标注变量的赋值检查
                         // （检查读栈顶不弹 ⇒ 下面的 `STORE_*` 照旧拿得到结果）。
                         self.emit_assignment_check(*name_span, name);
-                        if let Some(slot) = deref {
+                        if is_global {
+                            let index = self.intern_name(name);
+                            self.emit_indexed(*name_span, "STORE_GLOBAL", index);
+                        } else if class_namespace {
+                            let index = self.intern_name(name);
+                            self.emit_indexed(*name_span, "STORE_NAME", index);
+                        } else if let Some(slot) = deref {
                             self.emit_indexed(*name_span, "STORE_DEREF", slot);
                         } else if self.kind == ScopeKind::Function
                             && self.unit.varnames.iter().any(|item| item == name)
