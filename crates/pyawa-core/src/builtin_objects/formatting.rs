@@ -80,15 +80,20 @@ pub(crate) fn format_outcome(
             "ValueError",
             "Cannot specify both ',' and '_'.",
         )),
+        Err(SpecError::DuplicateGrouping(character)) => {
+            let message = format!("Cannot specify '{character}' with '{character}'.");
+            Err(crate::executor::runtime::raise_builtin(instance, "ValueError", &message))
+        }
         Err(SpecError::GroupingWithLocale(character)) => {
             let message = format!("Cannot specify '{character}' with 'n'.");
             Err(crate::executor::runtime::raise_builtin(instance, "ValueError", &message))
         }
-        Err(SpecError::InvalidSpecifier) => Err(crate::executor::runtime::raise_builtin(
-            instance,
-            "ValueError",
-            "Invalid format specifier",
-        )),
+        Err(SpecError::InvalidSpecifier(specifier)) => {
+            let message = format!(
+                "Invalid format specifier '{specifier}' for object of type '{class_name}'"
+            );
+            Err(crate::executor::runtime::raise_builtin(instance, "ValueError", &message))
+        }
         Err(SpecError::NotImplemented) => Err(crate::ExecError::Unsupported {
             opcode: 0,
             what: "这条格式化规格本层还没实现（迷你语言的其余部分）",
