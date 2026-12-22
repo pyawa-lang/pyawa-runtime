@@ -96,6 +96,7 @@ int_bit_count_big.py	python	a,b,c,d,e,f,g,h,i	-	-
 math_special_values.py	python	a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p,q,r,s,t,u,v,x,y,z,aa,ab,ac,ad,ae,af,ag,ah,ai,aj,ak	-	-
 math_fsum.py	python	a,b,c,d,e,f,g,h,i,j,k,l,m,n	-	-
 closure_attr_name.py	python	a,b,c,d,e,f	-	-
+math_gamma_erf.py	python	a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p,q,r,s,t,u,v,w,x,y,z,aa,ab,ac,ad,ae,af,ag,ah,ai,aj,ak,al	-	-
 class_with_object.py	python	-	-	-
 rust_modules_import.py	python	-	-	-
 errno_module.py	python	-	-	-

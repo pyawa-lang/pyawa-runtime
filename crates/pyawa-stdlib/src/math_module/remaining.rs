@@ -69,77 +69,13 @@ pub(crate) fn atanh_native(
     Ok(instance.new_float(result))
 }
 
-fn erf_approx(value: f64) -> f64 {
-    if value.is_nan() {
-        return value;
-    }
-    if value.is_infinite() {
-        return if value.is_sign_negative() { -1.0 } else { 1.0 };
-    }
-    let magnitude = value.abs();
-    let result = if magnitude < 2.0 {
-        let squared = magnitude * magnitude;
-        let mut term = magnitude;
-        let mut sum = magnitude;
-        for index in 1..=128 {
-            term *= -squared / index as f64;
-            let contribution = term / (2 * index + 1) as f64;
-            sum += contribution;
-            if contribution.abs() <= sum.abs() * 1e-18 {
-                break;
-            }
-        }
-        sum * 2.0 / core::f64::consts::PI.sqrt()
-    } else {
-        1.0 - erfc_approx(magnitude)
-    };
-    if value.is_sign_negative() { -result } else { result }
-}
-
 pub(crate) fn erf_native(
     instance: &Instance,
     _bound: Option<NonNull<Header>>,
     args: &[NonNull<Header>],
     _kwargs: &[(NonNull<Header>, NonNull<Header>)],
 ) -> Result<NonNull<Header>, ExecError> {
-    Ok(instance.new_float(erf_approx(one_float(instance, args, "erf")?)))
-}
-
-pub(crate) fn gamma_native(
-    instance: &Instance,
-    _bound: Option<NonNull<Header>>,
-    args: &[NonNull<Header>],
-    _kwargs: &[(NonNull<Header>, NonNull<Header>)],
-) -> Result<NonNull<Header>, ExecError> {
-    let value = one_float(instance, args, "gamma")?;
-    if value.is_nan() {
-        return Ok(instance.new_float(f64::NAN));
-    }
-    if value.is_infinite() {
-        if value > 0.0 {
-            return Ok(instance.new_float(f64::INFINITY));
-        }
-        return Err(instance.raise_builtin_error(
-            "ValueError",
-            &format!("expected a noninteger or positive integer, got {value:?}"),
-        ));
-    }
-    if value == 0.0 || (value < 0.0 && value.fract() == 0.0) {
-        return Err(instance.raise_builtin_error(
-            "ValueError",
-            &format!("expected a noninteger or positive integer, got {value:?}"),
-        ));
-    }
-    let result = if value > 0.0 {
-        lanczos_log_gamma(value).exp()
-    } else {
-        let pi = core::f64::consts::PI;
-        pi / ((pi * value).sin() * lanczos_log_gamma(1.0 - value).exp())
-    };
-    if result.is_infinite() {
-        return Err(instance.raise_builtin_error("OverflowError", "math range error"));
-    }
-    Ok(instance.new_float(result))
+    Ok(instance.new_float(erf_value(one_float(instance, args, "erf")?)))
 }
 
 pub(crate) fn fma_native(

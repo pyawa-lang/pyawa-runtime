@@ -1153,8 +1153,8 @@ core 不碰平台 ✓），由组合根（CLI）注册域实现后再供 Python 
   `dist`／`erf`／`fma`／`gamma`／`perm`／`remainder` 均在面内；`factorial` 走任意精度结果；
   `fsum` 以 `2**-1074` 为单位精确累加后按最近偶数舍入；
   数学参数按 `__float__`、整数参数按 `__index__` 转换（Decimal／Fraction／自定义 `__float__`／`__index__`）。
-- **如实未接线面（`CM-6`；禁止伪造）**：无缺名；**已知偏差**：`erf`／`erfc` 用 Abramowitz–Stegun
-  7.1.26 有理逼近（非 libm 逐位），`gamma`／`lgamma` 用 Lanczos 近似；`comb`／`perm` 的乘积迭代
+- **如实未接线面（`CM-6`；禁止伪造）**：无缺名；**已知偏差**：`erf`／`erfc` 与 `gamma`／`lgamma` 用 Cephes 有理逼近／Stirling 展开
+  （在参照测试的 ulp 容差内对齐，末位可能随平台 libm 舍入）；`comb`／`perm` 的乘积迭代
   上限为 1,000,000（超过报 `OverflowError`）；`factorial` 的参数超过 `i64` 范围报 `OverflowError`；
   `fma` 走 `f64::mul_add` 的融合舍入。
 - **验收**：对拍语料 `math_module.py`（＋浮点语料 `libtest_floats_failure.py`／`libtest_floats_identical.py`）。
