@@ -135,7 +135,14 @@ pub fn parse(text: &str) -> Result<Spec, SpecError> {
         index += 1;
     }
     if index > width_start {
-        spec.width = text[width_start..index].parse::<usize>().ok();
+        // **字符下标 → String**（round 46）：`characters` 是 `Vec<char>`，但 `text` 是字节
+        // 串；前面有非 ASCII 填充字符（如 `\u2007<5`）时，字符下标不是合法字节边界 ⇒ 直接
+        // `text[..]` 会 panic。数字段只含 ASCII，收集后解析即可。
+        spec.width = characters[width_start..index]
+            .iter()
+            .collect::<String>()
+            .parse::<usize>()
+            .ok();
         // `0` 已经被当作零填充吃掉了；`05` 的 `5` 在这里
     }
     // `[grouping]`（整数部分，精度之前）
@@ -154,7 +161,13 @@ pub fn parse(text: &str) -> Result<Spec, SpecError> {
             index += 1;
         }
         if index > precision_start {
-            spec.precision = text[precision_start..index].parse::<usize>().ok().or(Some(0));
+            // 同 width：精度数字也按 `characters` 收集，不能拿字符下标切 `text`。
+            spec.precision = characters[precision_start..index]
+                .iter()
+                .collect::<String>()
+                .parse::<usize>()
+                .ok()
+                .or(Some(0));
         } else if let Some(character) = characters.get(index) {
             if *character != ',' && *character != '_' {
                 return Err(SpecError::MissingPrecision);

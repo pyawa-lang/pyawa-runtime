@@ -219,6 +219,14 @@ pub fn call_format_dunder(
         caller.set_call_completion(crate::frame::CallCompletion::Text(
             crate::frame::TextProtocol::Format,
         ));
+        // **round 46**：`format(容器, "")` 走 `object.__format__` ⇒ `str(容器)`；元素用户
+        // `__repr__` 需要 repr worklist 挂起。与 FORMAT_SIMPLE 同一口径；只对空的容器规格置位。
+        let armed_before = caller.native_plan_armed();
+        if spec.is_empty()
+            && crate::builtin_objects::repr_worklist::inline_kind(instance, value).is_some()
+        {
+            caller.set_native_plan_armed(true);
+        }
         let outcome = match attribute {
             crate::executor::Attribute::Method { function, this } => {
                 crate::executor::call::call_callable(instance, function, Some(this), vec![spec_value], Vec::new(), 0)
@@ -239,6 +247,7 @@ pub fn call_format_dunder(
                 outcome
             }
         };
+        caller.set_native_plan_armed(armed_before);
         return match outcome {
             Err(ExecError::DeferredScriptCall {
                 frame,
