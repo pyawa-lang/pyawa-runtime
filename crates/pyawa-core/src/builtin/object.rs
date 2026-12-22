@@ -755,6 +755,13 @@ pub fn object_init_native(
 ///
 /// **如实登记的偏差**：与参照各类型的哈希值**不一致**（本层的字典查键走 `values_equal`
 /// 与 `dict_position` ✓，不靠这个值 ✓）；同一对象在同一进程里**恒定** ✓。
+/// 对象身份哈希（`object.__hash__`、`hash()` 的函数／类型／模块分支与 NaN 浮点共用）。
+pub fn hash_object_identity(object: NonNull<Header>) -> i64 {
+    let address = object.as_ptr() as u64;
+    let value = address.rotate_left(16) as i64;
+    if value == -1 { -2 } else { value }
+}
+
 pub fn object_hash_native(
     instance: &Instance,
     bound: Option<NonNull<Header>>,
@@ -766,7 +773,25 @@ pub fn object_hash_native(
         return Err(instance.raise_builtin_error("TypeError", "descriptor '__hash__' needs an argument"));
     };
     let _ = _NonNull::<Header>::dangling;
-    // 指针右移几位再当成有符号数（去掉低位对齐的规律性 ✓）。
-    let value = (_object.as_ptr() as isize) >> 4;
-    Ok(instance.new_int(value as i64))
+    Ok(instance.new_int(hash_object_identity(_object)))
+}
+
+/// `object.__hash__` 的类型级入口：未绑定时第一个位置实参是接收者。
+pub(crate) fn object_hash_descriptor(
+    instance: &Instance,
+    bound: Option<NonNull<Header>>,
+    args: &[NonNull<Header>],
+    kwargs: &[(NonNull<Header>, NonNull<Header>)],
+) -> Result<NonNull<Header>, crate::ExecError> {
+    let (receiver, rest) = match (bound, args.split_first()) {
+        (Some(receiver), _) => (receiver, args),
+        (None, Some((first, rest))) => (*first, rest),
+        (None, None) => {
+            return Err(instance.raise_builtin_error(
+                "TypeError",
+                "descriptor '__hash__' of 'object' object needs an argument",
+            ))
+        }
+    };
+    object_hash_native(instance, Some(receiver), rest, kwargs)
 }

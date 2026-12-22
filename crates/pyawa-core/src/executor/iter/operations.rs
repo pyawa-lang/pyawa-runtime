@@ -287,37 +287,6 @@ pub(crate) fn contains(
     ))
 }
 
-/// 把 Rust 的 `1.234568e4` 归一成 C 的 `1.234568e+04` ✓（指数至少两位、带符号 ✓）。
-pub(crate) fn normalize_exponent(text: &str, upper: bool) -> String {
-    let Some((mantissa, exponent)) = text.split_once(['e', 'E']) else {
-        return text.to_owned();
-    };
-    let exponent: i32 = exponent.parse().unwrap_or(0);
-    let marker = if upper { 'E' } else { 'e' };
-    format!("{mantissa}{marker}{}{:02}", if exponent < 0 { '-' } else { '+' }, exponent.abs())
-}
-
-/// 去掉 `%g` 结果末尾多余的零与孤立的小数点 ✓。
-pub(crate) fn strip_trailing_zeros(text: &str) -> String {
-    let Some((mantissa, exponent)) = text.split_once(['e', 'E']) else {
-        if text.contains('.') {
-            return text.trim_end_matches('0').trim_end_matches('.').to_owned();
-        }
-        return text.to_owned();
-    };
-    let trimmed = if mantissa.contains('.') {
-        mantissa.trim_end_matches('0').trim_end_matches('.')
-    } else {
-        mantissa
-    };
-    let exponent: i32 = exponent.parse().unwrap_or(0);
-    if exponent == 0 {
-        trimmed.to_owned()
-    } else {
-        format!("{trimmed}e{}{:02}", if exponent < 0 { '-' } else { '+' }, exponent.abs())
-    }
-}
-
 /// **序列拼接／`+` 的公开入口**（`operator.concat` 与 `operator.add` 共用；将来 `BINARY_OP` 的 `+` 也用它）。
 /// 实测：`concat(['a'], ['b'])` 与 `add(['a'], ['b'])` **都是**拼接 ⇒ 两者同一条路。
 /// 支持 `str`／`list`／`tuple` 拼接；其余（含整数）落到 [`arithmetic_public`] 的 `+`

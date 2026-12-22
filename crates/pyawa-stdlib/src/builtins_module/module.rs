@@ -716,8 +716,7 @@ pub(crate) fn is_complex_instance(instance: &Instance, object: NonNull<Header>) 
 //   已对拍；非 ASCII 照 CPython 的"按最大码点选内部宽度"口径：≤0xFF 取 1 字节、≤0xFFFF 取
 //   u16 LE、否则 u32 LE）。**如实偏差**：无哈希随机化。
 // - tuple：CPython 3.8+ 的 xxHash 组合口径（与参照逐值一致，不分进程）；
-// - NaN：参照按对象地址哈希（进程内随机）⇒ 这里用 core 的 `hash_double_value` 口径（0）——
-//   如实登记为偏差（core 的锚点也这么写）；
+// - NaN：按对象身份哈希（与 `object.__hash__` 同口径，进程内随机）✓；
 // - 参照明确不可哈希的 ⇒ `TypeError: unhashable type: 'X'`；其余**未接线**的可哈希内建 ⇒
 //   如实 `NotImplementedError`（不拿身份哈希冒充）；用户类走它的 `__hash__`（身份哈希协议面）。
 pub(crate) const HASH_NONE: i64 = 0x0FCA_86420;

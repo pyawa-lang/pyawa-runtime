@@ -31,6 +31,8 @@ use crate::bigint::BigInt;
 pub struct Spec {
     /// 填充字符（默认空格）。
     pub fill: char,
+    /// 是否显式给了填充字符（`x>5` 的 `x`；与默认空格区分，零填充只覆盖默认填充）。
+    pub fill_explicit: bool,
     /// 对齐（`<`／`>`／`^`／`=`）。
     pub align: Option<char>,
     /// 符号（`+`／`-`／空格）。
@@ -41,8 +43,10 @@ pub struct Spec {
     pub zero: bool,
     /// 最小宽度。
     pub width: Option<usize>,
-    /// 分组符（`,` 或 `_`）。
+    /// 整数部分分组符（`,` 或 `_`）。
     pub grouping: Option<char>,
+    /// 小数部分分组符（精度之后出现的 `,` 或 `_`）。
+    pub grouping_fraction: Option<char>,
     /// 精度（`.N`）。
     pub precision: Option<usize>,
     /// 类型码（最后一个字符）。
@@ -74,6 +78,14 @@ pub enum SpecError {
     /// **十进制位数超过 `sys.get_int_max_str_digits()`**（`TS-45` ①）：
     /// 调用点报实测的那句 `ValueError`（消息里带当前上限，故由调用点拼）。
     DigitLimit,
+    /// `.` 后既没有精度数字也没有分组符（参照：`Format specifier missing precision`）。
+    MissingPrecision,
+    /// 同时指定了 `,` 与 `_` 两种分组符。
+    MixedGrouping,
+    /// 浮点 `n` 类型不允许分组（消息带具体分组符）。
+    GroupingWithLocale(char),
+    /// 规格里有多余／非法字符（参照：`Invalid format specifier`）。
+    InvalidSpecifier,
 }
 
 /// 解析规格字符串。
@@ -87,6 +99,7 @@ pub fn parse(text: &str) -> Result<Spec, SpecError> {
     // `[[fill]align]`：fill 必须紧跟一个对齐字符
     if characters.len() >= 2 && matches!(characters[1], '<' | '>' | '^' | '=') {
         spec.fill = characters[0];
+        spec.fill_explicit = true;
         spec.align = Some(characters[1]);
         index += 2;
     } else if let Some(first) = characters.first() {
@@ -125,21 +138,39 @@ pub fn parse(text: &str) -> Result<Spec, SpecError> {
         spec.width = text[width_start..index].parse::<usize>().ok();
         // `0` 已经被当作零填充吃掉了；`05` 的 `5` 在这里
     }
-    // `[grouping]`
+    // `[grouping]`（整数部分，精度之前）
     if let Some(character) = characters.get(index) {
         if *character == ',' || *character == '_' {
             spec.grouping = Some(*character);
             index += 1;
         }
     }
-    // `[.precision]`
+    // `[.precision][grouping]`：精度数字可省，但省略时必须有小数分组符
+    //（参照 `._f` 合法、`.f` 是 `Format specifier missing precision`）。
     if characters.get(index) == Some(&'.') {
         index += 1;
         let precision_start = index;
         while characters.get(index).is_some_and(|c| c.is_ascii_digit()) {
             index += 1;
         }
-        spec.precision = text[precision_start..index].parse::<usize>().ok().or(Some(0));
+        if index > precision_start {
+            spec.precision = text[precision_start..index].parse::<usize>().ok().or(Some(0));
+        } else if let Some(character) = characters.get(index) {
+            if *character != ',' && *character != '_' {
+                return Err(SpecError::MissingPrecision);
+            }
+        } else {
+            return Err(SpecError::MissingPrecision);
+        }
+        if let Some(character) = characters.get(index) {
+            if *character == ',' || *character == '_' {
+                if spec.grouping.is_some_and(|before| before != *character) {
+                    return Err(SpecError::MixedGrouping);
+                }
+                spec.grouping_fraction = Some(*character);
+                index += 1;
+            }
+        }
     }
     // `[type]`
     if let Some(character) = characters.get(index) {
@@ -147,8 +178,7 @@ pub fn parse(text: &str) -> Result<Spec, SpecError> {
         index += 1;
     }
     if index < characters.len() {
-        // 剩下的部分本层不认：如实报"未实现"（不猜语义）
-        return Err(SpecError::NotImplemented);
+        return Err(SpecError::InvalidSpecifier);
     }
     Ok(spec)
 }
@@ -169,9 +199,12 @@ fn pad(body: String, spec: &Spec, numeric: bool) -> String {
         return body;
     }
     let missing = width - length;
-    let zero_mode = spec.zero && matches!(spec.align, None | Some('='));
-    let fill = if zero_mode { '0' } else { spec.fill };
-    let align = spec.align.unwrap_or(if zero_mode {
+    let fill = if spec.zero && !spec.fill_explicit {
+        '0'
+    } else {
+        spec.fill
+    };
+    let align = spec.align.unwrap_or(if spec.zero {
         '='
     } else if numeric {
         '>'
@@ -237,28 +270,93 @@ fn group(digits: &str, spec: &Spec, base: u32) -> String {
     out.into_iter().collect()
 }
 
-/// 浮点文本的**千分位／下划线分组**（实测 `format(1234.5, ',.2f')` ⇒ `1,234.50`）。
-///
-/// 只分组**整数部分**：先按指数切（`e`／`E` 的尾数也可能有整数部分），再按小数点切。
-/// 浮点的 `_` 也是每 3 位（与 `int` 的十六进制/二进制每 4 位不同），所以 base 一律取 10。
-fn group_float(body: &str, spec: &Spec) -> String {
-    if spec.grouping.is_none() {
-        return body.to_owned();
+/// 浮点整数部分的分组（每 3 位；`.` 与 `_` 都允许）。
+fn group_integer_digits(digits: &str, separator: Option<char>) -> String {
+    let Some(separator) = separator else {
+        return digits.to_owned();
+    };
+    let characters: Vec<char> = digits.chars().collect();
+    let mut out: Vec<char> = Vec::new();
+    for (index, character) in characters.iter().enumerate() {
+        if index > 0 && (characters.len() - index) % 3 == 0 {
+            out.push(separator);
+        }
+        out.push(*character);
     }
-    let (mantissa, exponent) = match body.find(['e', 'E']) {
-        Some(index) => (&body[..index], &body[index..]),
-        None => (body, ""),
+    out.into_iter().collect()
+}
+
+/// 浮点小数部分的分组（从小数点向右每 3 位）。
+fn group_fraction_digits(digits: &str, separator: Option<char>) -> String {
+    let Some(separator) = separator else {
+        return digits.to_owned();
     };
-    let (sign, digits) = match mantissa.strip_prefix('-') {
-        Some(rest) => ("-", rest),
-        None => ("", mantissa),
+    let characters: Vec<char> = digits.chars().collect();
+    let mut out: Vec<char> = Vec::new();
+    for (index, character) in characters.iter().enumerate() {
+        if index > 0 && index % 3 == 0 {
+            out.push(separator);
+        }
+        out.push(*character);
+    }
+    out.into_iter().collect()
+}
+
+/// 浮点正文的分组、零填充与宽度对齐（符号、指数、`%` 都单独计数）。
+fn finish_float(body: &str, positive_sign: &str, suffix: &str, spec: &Spec) -> String {
+    let (negative, unsigned) = match body.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, body),
     };
-    let (integer, fraction) = match digits.find('.') {
-        Some(index) => (&digits[..index], &digits[index..]),
-        None => (digits, ""),
+    let sign = if negative { "-" } else { positive_sign };
+    let (mantissa, exponent) = match unsigned.find(['e', 'E']) {
+        Some(index) => (&unsigned[..index], &unsigned[index..]),
+        None => (unsigned, ""),
     };
-    let grouped = group(integer, spec, 10);
-    format!("{sign}{grouped}{fraction}{exponent}")
+    let (integer, fraction, has_dot) = match mantissa.find('.') {
+        Some(index) => (&mantissa[..index], &mantissa[index + 1..], true),
+        None => (mantissa, "", false),
+    };
+    let grouped_fraction = group_fraction_digits(fraction, spec.grouping_fraction);
+    let fraction_part = if has_dot {
+        format!(".{grouped_fraction}")
+    } else {
+        String::new()
+    };
+    let grouped_integer = group_integer_digits(integer, spec.grouping);
+    let width = spec.width.unwrap_or(0);
+    let special_zero = spec.zero && !spec.fill_explicit && matches!(spec.align, None | Some('='));
+    if special_zero {
+        let base_len = sign.chars().count()
+            + grouped_integer.chars().count()
+            + fraction_part.chars().count()
+            + exponent.chars().count()
+            + suffix.chars().count();
+        if base_len >= width {
+            return format!("{sign}{grouped_integer}{fraction_part}{exponent}{suffix}");
+        }
+        // 参照的零填充单位是"整数位"：补到显示长度首次 ≥ width；分组会在
+        // 跨过分隔位时多出一个字符，因此输出可能略超 width（实测 022_.10_f）。
+        let mut zeros = 0usize;
+        loop {
+            let padded_integer = format!("{}{integer}", "0".repeat(zeros));
+            let grouped_padded = group_integer_digits(&padded_integer, spec.grouping);
+            let length = sign.chars().count()
+                + grouped_padded.chars().count()
+                + fraction_part.chars().count()
+                + exponent.chars().count()
+                + suffix.chars().count();
+            if length >= width {
+                return format!("{sign}{grouped_padded}{fraction_part}{exponent}{suffix}");
+            }
+            zeros += 1;
+        }
+    }
+    pad(
+        format!("{sign}{grouped_integer}{fraction_part}{exponent}{suffix}"),
+        spec,
+        true,
+    )
 }
 
 /// `int` 的格式化（**任意精度**，`TS-45`）。
@@ -368,50 +466,71 @@ fn exponent_text(text: &str, upper: bool) -> String {
 pub fn format_float(value: f64, spec: &Spec) -> Result<String, SpecError> {
     let precision = spec.precision;
     let upper = matches!(spec.ty, Some('F') | Some('E') | Some('G'));
+    if spec.ty == Some('n') {
+        if let Some(separator) = spec.grouping.or(spec.grouping_fraction) {
+            return Err(SpecError::GroupingWithLocale(separator));
+        }
+    }
+    if !value.is_finite() {
+        let body = if value.is_nan() {
+            if upper { "NAN" } else { "nan" }.to_owned()
+        } else if value.is_sign_negative() {
+            if upper { "-INF" } else { "-inf" }.to_owned()
+        } else if upper {
+            "INF".to_owned()
+        } else {
+            "inf".to_owned()
+        };
+        let sign = if body.starts_with('-') {
+            ""
+        } else {
+            match spec.sign {
+                Some('+') => "+",
+                Some(' ') => " ",
+                _ => "",
+            }
+        };
+        return Ok(pad(format!("{sign}{body}"), spec, true));
+    }
     let mut suffix = String::new();
     let body = match spec.ty {
         None => {
-            // 没有类型码：最短往返（`repr` 的形态），精度在场时按 `g` 处理
+            // 没有类型码：无精度时是最短往返（`repr` 的形态）；有精度时是"有效数字"
+            // 的通用形态，指数阈值与 `g` 不同（如 `format(1234.56, '.4') == '1.235e+03'`）。
             match precision {
-                Some(digits) => format!("{value:.digits$}"),
+                Some(digits) => format_general_precision(value, digits, spec.alternate, false, true),
                 None => repr_float(value),
             }
         }
         Some('f') | Some('F') => {
             let digits = precision.unwrap_or(6);
-            format!("{value:.digits$}")
+            let mut text = format!("{value:.digits$}");
+            if spec.alternate && !text.contains('.') {
+                text.push('.');
+            }
+            text
         }
         Some('e') | Some('E') => {
             let digits = precision.unwrap_or(6);
-            let text = format!("{value:.digits$e}");
+            let mut text = format!("{value:.digits$e}");
+            if spec.alternate && !text.contains('.') {
+                if let Some(index) = text.find(['e', 'E']) {
+                    text.insert(index, '.');
+                }
+            }
             exponent_text(&text, upper)
         }
         Some('g') | Some('G') => {
-            // `g`：精度是**有效数字**（默认 6）；指数 < −4 或 ≥ 精度 ⇒ 指数形态，否则定点；
-            // 尾随零一律去掉（实测 `format(3.0, 'g') = '3'`、`format(1e30, 'g') = '1e+30'`）。
-            // 早先这里按"小数位"用 `{:.digits$}`，于是 `1e30` 被摊成 31 位数字——
-            // 是新加的夹具行（大整数 `'g'` 走到这条）抓出来的，顺手把浮点这条也修对。
             if !value.is_finite() {
                 repr_float(value)
             } else {
-                let digits = precision.unwrap_or(6).max(1);
-                let scientific = format!("{value:.*e}", digits - 1);
-                let (mantissa, exponent) = scientific.split_once('e').expect("指数写法带 e");
-                let exponent: i32 = exponent.parse().expect("指数是整数");
-                if exponent < -4 || exponent >= digits as i32 {
-                    let mantissa = mantissa.trim_end_matches('0').trim_end_matches('.');
-                    let mantissa = if mantissa.is_empty() || mantissa == "-" { "0" } else { mantissa };
-                    exponent_text(&format!("{mantissa}e{exponent}"), upper)
-                } else {
-                    let decimals = (digits as i32 - 1 - exponent).max(0) as usize;
-                    let text = format!("{value:.decimals$}");
-                    let trimmed = text.trim_end_matches('0').trim_end_matches('.').to_owned();
-                    if trimmed.is_empty() || trimmed == "-" {
-                        "0".to_owned()
-                    } else {
-                        trimmed
-                    }
-                }
+                format_general_precision(
+                    value,
+                    precision.unwrap_or(6),
+                    spec.alternate,
+                    upper,
+                    false,
+                )
             }
         }
         Some('%') => {
@@ -426,20 +545,73 @@ pub fn format_float(value: f64, spec: &Spec) -> Result<String, SpecError> {
         }
         Some(other) => return Err(SpecError::UnknownCode(other)),
     };
-    // 符号
-    let needs_sign = spec.sign.is_some() && !body.starts_with('-');
-    let sign = if body.starts_with('-') {
-        ""
-    } else {
-        match spec.sign {
-            Some('+') => "+",
-            Some(' ') => " ",
-            _ => "",
-        }
+    let positive_sign = match spec.sign {
+        Some('+') => "+",
+        Some(' ') => " ",
+        _ => "",
     };
-    let _ = needs_sign;
-    let body = group_float(&body, spec);
-    Ok(pad(format!("{sign}{body}{suffix}"), spec, true))
+    Ok(finish_float(&body, positive_sign, &suffix, spec))
+}
+
+fn trim_fraction_zeros(text: &str) -> String {
+    let Some(point) = text.find('.') else {
+        return text.to_owned();
+    };
+    let bytes = text.as_bytes();
+    let mut end = bytes.len();
+    while end > point + 1 && bytes[end - 1] == b'0' {
+        end -= 1;
+    }
+    if end == point + 1 {
+        end = point;
+    }
+    text[..end].to_owned()
+}
+
+/// 通用（有效数字）浮点形态：`g` 与无类型精度共用。
+///
+/// `no_type` 的指数阈值比 `g` 早一位（`format(1234.56, '.4') == '1.235e+03'`），
+/// 且定点整数结果补 `.0`；`g` 不补。`alternate`（`#`）保留有效位并强制小数点。
+fn format_general_precision(
+    value: f64,
+    precision: usize,
+    alternate: bool,
+    upper: bool,
+    no_type: bool,
+) -> String {
+    let digits = precision.max(1);
+    let scientific = format!("{value:.*e}", digits - 1);
+    let (mantissa, exponent_text_part) = scientific.split_once('e').expect("科学计数法带 e");
+    let exponent: i32 = exponent_text_part.parse().expect("指数是整数");
+    let threshold = if no_type { digits as i32 - 1 } else { digits as i32 };
+    if exponent < -4 || exponent >= threshold {
+        let mut mantissa = mantissa.to_owned();
+        if alternate {
+            if !mantissa.contains('.') {
+                mantissa.push('.');
+            }
+        } else {
+            mantissa = trim_fraction_zeros(&mantissa);
+            if mantissa.ends_with('.') {
+                mantissa.pop();
+            }
+        }
+        exponent_text(&format!("{mantissa}e{exponent}"), upper)
+    } else {
+        let decimals = (digits as i32 - 1 - exponent).max(0) as usize;
+        let mut text = format!("{value:.decimals$}");
+        if alternate {
+            if !text.contains('.') {
+                text.push('.');
+            }
+        } else {
+            text = trim_fraction_zeros(&text);
+            if no_type && !text.contains('.') {
+                text.push_str(".0");
+            }
+        }
+        text
+    }
 }
 
 /// 没有类型码时的浮点文本（`repr` 的形态，实测 `3.0` → `3.0`、`3.14159` → `3.14159`）。
@@ -452,9 +624,19 @@ pub fn repr_float(value: f64) -> String {
     }
     let text = format!("{value:?}");
     match text.split_once('e') {
-        Some((mantissa, exponent)) if !exponent.starts_with(['-', '+']) => {
-            format!("{mantissa}e+{exponent}")
+        Some((mantissa, exponent)) => {
+            let (sign, digits) = match exponent.as_bytes().first() {
+                Some(b'-') => ('-', &exponent[1..]),
+                Some(b'+') => ('+', &exponent[1..]),
+                _ => ('+', exponent),
+            };
+            let padded = if digits.len() < 2 {
+                format!("0{digits}")
+            } else {
+                digits.to_owned()
+            };
+            format!("{mantissa}e{sign}{padded}")
         }
-        _ => text,
+        None => text,
     }
 }

@@ -21,6 +21,9 @@ pub(crate) fn hash_object_at(
         return Ok(integer.hash());
     }
     if let Some(number) = instance.float_value(object) {
+        if number.is_nan() {
+            return Ok(pyawa_core::hash_object_identity(object));
+        }
         return Ok(pyawa_core::executor::hash_double_value(number));
     }
     if let Some(text) = instance.text_of(object) {
@@ -99,11 +102,7 @@ pub(crate) fn hash_object_at(
         .type_named("object")
         .is_some_and(|object_type| ty == object_type)
     {
-        let address = object.as_ptr() as u64;
-        // 轮流移位（`_Py_HashPointer` 的形状 ✓）；避免 `-1` 那个哨兵 ✓。
-        let rotated = address.rotate_left(16);
-        let value = rotated as i64;
-        return Ok(if value == -1 { -2 } else { value });
+        return Ok(pyawa_core::hash_object_identity(object));
     }
     // **宿主对象**（`PLAN` §12.12 oracle）：`attribute_optional_of` 会先在类型 MRO 命中
     // `object.__hash__`，永远走不到宿主回退 ⇒ 先走统一协议入口（宿主优先）。
@@ -150,7 +149,7 @@ pub(crate) fn hash_object_at(
         name.as_str(),
         "function" | "builtin_function_or_method" | "method" | "type" | "module"
     ) {
-        return Ok(((object.as_ptr() as isize) >> 4) as i64);
+        return Ok(pyawa_core::hash_object_identity(object));
     }
     // 可哈希但本轮没接的内建（frozenset 等）：如实未实现，不拿身份哈希冒充。
     Err(instance.raise_builtin_error(

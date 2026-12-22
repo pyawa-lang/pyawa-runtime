@@ -373,7 +373,13 @@ pub(crate) fn percent_format(
                 continue;
             }
             'f' | 'F' | 'e' | 'E' | 'g' | 'G' => {
-                let body = float_digits(instance, value, conversion, precision.unwrap_or(6))?;
+                let body = float_digits(
+                    instance,
+                    value,
+                    conversion,
+                    precision.unwrap_or(6),
+                    alternate,
+                )?;
                 (String::new(), body)
             }
             other => {

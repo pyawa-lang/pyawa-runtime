@@ -19,6 +19,8 @@ mod text;
 pub(crate) use text::*;
 mod methods;
 pub(crate) use methods::*;
+mod descriptors;
+pub(crate) use descriptors::*;
 pub use methods::{str_maketrans_native};
 mod formatting;
 pub(crate) use formatting::*;

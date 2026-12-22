@@ -19,6 +19,7 @@ pub use builtin::object::object_comparison_not_implemented_native;
 pub use builtin::object::object_getstate_native;
 pub use builtin::object::object_reduce_native;
 pub use builtin::object::object_sizeof_native;
+pub use builtin::object::hash_object_identity;
 pub use builtin::object::object_init_native;
 // **`builtins.compile()`**（task-43）：stdlib 的 `compile` 注册与 `exec`/`eval` 的 code 对象分支用它。
 pub use builtin::compile::{
