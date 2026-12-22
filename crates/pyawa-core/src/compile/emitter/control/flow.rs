@@ -659,6 +659,18 @@ impl Emitter {
                 }
                 return Ok(outcome);
             }
+            if jump_if_true {
+                // **真极性 `or`**（round 43，最小复现：循环体最后一条 `if` 无 else 走
+                // 反转发射，条件里含 `(a or b)`）：每个操作数为真都该跳 `target`，
+                // 为假才继续下一个。旧路径把非末操作数为真送到 `fresh`（本子式之后 ⇒
+                // 整体落到"条件为假"的回边）⇒ `_py_warnings` 的过滤器循环永远不 `break`
+                // （`warnings.simplefilter('ignore', ...)` 失效、warning 重复）。
+                for inner in &values[..values.len() - 1] {
+                    self.emit_test_bare(inner, true, target, None)?;
+                }
+                let last = values.last().expect("`or` 至少一个操作数");
+                return self.emit_test_bare(last, true, target, cleanup);
+            }
             let fresh = self.new_label();
             for inner in &values[..values.len() - 1] {
                 // `or`：非末操作数为**真** ⇒ 跳 `fresh`（本子式之后 ✓）；为**假** ⇒ 继续下一个操作数 ✓

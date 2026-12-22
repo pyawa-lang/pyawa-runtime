@@ -268,6 +268,64 @@ pub(crate) fn values_equal_at(
         return Ok(equal);
     }
 
+    // **code 对象按值比**（round 43）：CPython 的 code richcompare 比 `co_*` 全部可见字段
+    // （含嵌套常量里的 code 对象）。`test_codeop.test_valid` 用 `==` 比较两次编译产物。
+    if let Some(code_type) = instance.hot_type(HotId::CodeObject) {
+        if instance.is_subtype(left_type, code_type)
+            && instance.is_subtype(right_type, code_type)
+        {
+            // SAFETY: 两侧类型已确认是 CodeObject（含子类，若有）。
+            let a = unsafe { &*left.as_ptr().cast::<crate::CodeObject>() };
+            let b = unsafe { &*right.as_ptr().cast::<crate::CodeObject>() };
+            if a.name() != b.name()
+                || a.qualname() != b.qualname()
+                || a.filename() != b.filename()
+                || a.firstlineno() != b.firstlineno()
+                || a.stacksize() != b.stacksize()
+                || a.nlocals() != b.nlocals()
+                || a.argcount() != b.argcount()
+                || a.posonlyargcount() != b.posonlyargcount()
+                || a.kwonlyargcount() != b.kwonlyargcount()
+                || a.flags() != b.flags()
+                || a.cellvars() != b.cellvars()
+                || a.freevars() != b.freevars()
+                || a.code() != b.code()
+                || a.exceptiontable() != b.exceptiontable()
+                || a.positions() != b.positions()
+            {
+                return Ok(false);
+            }
+            if a.name_count() != b.name_count() {
+                return Ok(false);
+            }
+            for index in 0..a.name_count() {
+                if a.name_at(index) != b.name_at(index) {
+                    return Ok(false);
+                }
+            }
+            for index in 0..a.nlocals() {
+                if a.varname(index) != b.varname(index) {
+                    return Ok(false);
+                }
+            }
+            if a.const_count() != b.const_count() {
+                return Ok(false);
+            }
+            for index in 0..a.const_count() {
+                match (a.constant(index), b.constant(index)) {
+                    (Some(left_const), Some(right_const)) => {
+                        if !values_equal_at(instance, left_const, right_const, depth + 1)? {
+                            return Ok(false);
+                        }
+                    }
+                    (None, None) => {}
+                    _ => return Ok(false),
+                }
+            }
+            return Ok(true);
+        }
+    }
+
     // **`dict` 按值比**（实测）：长度相等 ＋ 每个键在右边**按键值相等**找到、且对应值递归相等。
     if subtype_of(left_type, HotId::Dict) && subtype_of(right_type, HotId::Dict) {
         // SAFETY: 类型身份已确认。

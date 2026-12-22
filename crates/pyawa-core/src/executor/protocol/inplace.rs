@@ -355,7 +355,10 @@ pub(crate) fn builtin_richcompare(
             || (instance.bytes_like_value(builtin).is_some()
                 && instance.bytes_like_value(other).is_some())
             || (instance.list_items(builtin).is_some() && instance.list_items(other).is_some())
-            || (instance.tuple_items(builtin).is_some() && instance.tuple_items(other).is_some());
+            || (instance.tuple_items(builtin).is_some() && instance.tuple_items(other).is_some())
+            || (instance.hot_type(HotId::CodeObject).is_some_and(|base| {
+                instance.is_subtype(builtin_type, base) && instance.is_subtype(other_type, base)
+            }));
         if !compatible {
             return Ok(None);
         }

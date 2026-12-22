@@ -70,6 +70,14 @@ pub(super) struct WithCleanupPlan {
     pub(super) span: Span,
 }
 
+/// `return` 出口要按**词法嵌套顺序**处理的两种清理（round 43）：`with` 退出调用与
+/// `except` 处理器的 `POP_EXCEPT`。单独记一份保证两者交叉嵌套时次序正确。
+#[derive(Clone)]
+pub(super) enum ReturnCleanup {
+    With(Vec<Span>),
+    Handler(Option<String>),
+}
+
 pub(super) struct Emitter {
     pub(super) unit: CompiledUnit,
     pub(super) kind: ScopeKind,
@@ -184,6 +192,9 @@ pub(super) struct Emitter {
     /// 当前正处于其**体**内的各层 `with`（每层记各 item 的上下文跨度）。`return` 要**逐层**跑退出调用
     /// （内层先、每层内再按 item 逆序）——实测 `with cm as y: with y: return 1` 的退出次序就是如此。
     pub(super) with_exit_stack: Vec<Vec<Span>>,
+    /// `return` 出口的 `with`／`except` 嵌套次序（最内层在末尾）；与 `with_exit_stack`／
+    /// `handler_stack` 同步 push/pop。
+    pub(super) return_cleanups: Vec<ReturnCleanup>,
     /// 当前 `with` 是否 `async with`（退出调用/`return` 复制件要 await `__aexit__`）。
     pub(super) with_async_stack: Vec<bool>,
     /// **`with` 体内 `return` 的退出调用"起点"**（第 166 轮）：参照把该 `with` 的**受保护区**止于
