@@ -127,6 +127,53 @@ pub(crate) fn step_calls_load_special<'a>(instance: &'a Instance, frame: &Owned<
                         release(instance, value);
                     }
                     Err(error) => {
+                        let attribute_error = instance
+                            .hot_type(crate::HotId::AttributeError)
+                            .expect("AttributeError 已登记");
+                        let missing = match &error {
+                            ExecError::Raised { exception } => {
+                                let ty = unsafe { exception.get().as_ref() }.ty();
+                                instance.is_subtype(ty, attribute_error)
+                            }
+                            _ => false,
+                        };
+                        let protocol = match *name {
+                            "__enter__" | "__exit__" => Some("context manager"),
+                            "__aenter__" | "__aexit__" => Some("asynchronous context manager"),
+                            _ => None,
+                        };
+                        if missing && protocol.is_some() {
+                            let object_type = instance.type_of(object);
+                            let type_name = instance
+                                .type_qualname_value(object_type.cast::<Header>());
+                            let hint = match *name {
+                                "__enter__" | "__exit__" => (
+                                    instance.type_lookup(object_type, "__aenter__").is_some()
+                                        && instance.type_lookup(object_type, "__aexit__").is_some(),
+                                    "asynchronous context manager protocol. Did you mean to use 'async with'?",
+                                ),
+                                "__aenter__" | "__aexit__" => (
+                                    instance.type_lookup(object_type, "__enter__").is_some()
+                                        && instance.type_lookup(object_type, "__exit__").is_some(),
+                                    "context manager protocol. Did you mean to use 'with'?",
+                                ),
+                                _ => (false, ""),
+                            };
+                            release(instance, object);
+                            if let ExecError::Raised { exception } = error {
+                                exception.discard();
+                            }
+                            let suffix = if hint.0 {
+                                format!(" but it supports the {}", hint.1)
+                            } else {
+                                String::new()
+                            };
+                            let message = format!(
+                                "'{type_name}' object does not support the {} protocol (missed {name} method){suffix}",
+                                protocol.expect("上面判过是 Some")
+                            );
+                            return Err(raise_builtin(instance, "TypeError", &message));
+                        }
                         release(instance, object);
                         return Err(error);
                     }

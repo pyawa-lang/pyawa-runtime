@@ -19,6 +19,60 @@ pub fn build_class_from_parts(
     )
 }
 
+/// 决定"主基类／布局"的内建族（与 `select_builtin_layout_base` 共用一份表）。
+const BUILTIN_LAYOUT_FAMILIES: &[&str] = &[
+    "dict", "list", "tuple", "set", "frozenset", "deque", "int", "str", "float", "bytes",
+    "bytearray", "bool", "classmethod", "staticmethod", "property", "BaseException",
+    "weakref", "SimpleNamespace",
+];
+
+fn prune_base_types(
+    instance: &Instance,
+    bases: &[NonNull<TypeObject>],
+) -> Vec<NonNull<TypeObject>> {
+    let mut pruned: Vec<NonNull<TypeObject>> = Vec::new();
+    for (index, candidate) in bases.iter().enumerate() {
+        let redundant = bases.iter().enumerate().any(|(other, base)| {
+            other != index && instance.is_subtype(*base, *candidate)
+        });
+        if !redundant {
+            pruned.push(*candidate);
+        }
+    }
+    pruned
+}
+
+fn select_builtin_layout_base(
+    instance: &Instance,
+    bases: &[NonNull<TypeObject>],
+) -> Option<NonNull<TypeObject>> {
+    BUILTIN_LAYOUT_FAMILIES.iter().find_map(|name| {
+        let family = instance.type_named(name)?;
+        bases.iter().copied().find(|base| {
+            // SAFETY: base 由注册表持有。
+            instance.is_subtype(*base, family)
+                && unsafe { base.as_ref() }.slots().new.is_some()
+        })
+    })
+}
+
+/// CPython 的 `tp_base`（`type.__base__`）：优先宿主布局基类，其次内建实体布局族，
+/// 否则第一个（去掉冗余后的）基类。
+pub(crate) fn primary_base(
+    instance: &Instance,
+    bases: &[NonNull<TypeObject>],
+) -> Option<NonNull<TypeObject>> {
+    let pruned = prune_base_types(instance, bases);
+    if let Some(host) = pruned.iter().copied().find(|base| {
+        // SAFETY: base 由注册表持有。
+        unsafe { base.as_ref() }.is_host_layout()
+    }) {
+        return Some(host);
+    }
+    select_builtin_layout_base(instance, &pruned).or_else(|| pruned.first().copied())
+}
+
+
 /// **带类关键字**的建类核心（`__build_class__`／`type.__new__` 两条真路用它 ✓）：
 /// `class_keywords`（去掉 `metaclass` 之后 ✓）转交 `__init_subclass__(**kwds)` ✓。
 /// **把 `__classdictcell__` 从类命名空间里摘掉**（round 120，照参照 `type_new`）：本层类体收尾会把
@@ -125,18 +179,7 @@ pub fn build_class_from_parts_with_keywords(
         base_types.push(instance.hot_type(HotId::Object).expect("object 已登记"));
     }
     // 冗余基类去掉（`class X(Sub, Base)` 合法；`Base` 已被 `Sub` 覆盖）
-    let mut pruned: Vec<NonNull<TypeObject>> = Vec::new();
-    for (index, candidate) in base_types.iter().enumerate() {
-        let redundant = base_types.iter().enumerate().any(|(other, base)| {
-            other != index && {
-                // SAFETY: 两者都由注册表持有。
-                instance.is_subtype(*base, *candidate)
-            }
-        });
-        if !redundant {
-            pruned.push(*candidate);
-        }
-    }
+    let pruned = prune_base_types(instance, &base_types);
     // **`AB-58`**：定长宿主布局只能有一个（参照实现：`multiple bases have instance lay-out conflict`）
     let mut host_base: Option<NonNull<TypeObject>> = None;
     let mut layout_conflict = false;
@@ -171,44 +214,7 @@ pub fn build_class_from_parts_with_keywords(
     // 第 99 轮先纳 `dict` ✓（`Lib/enum.py` 的 `EnumDict` ✓）；第 104 轮把 `list`／`tuple`／`set`／
     // `deque` 照**同一判据**一并纳入 ✓ —— 子类实例化要沿用基类的载荷 ✓。
     let builtin_layout_base = if host_base.is_none() {
-        // **第 263 轮扩表** ✓：`int`／`str`／`float`／`bytes`／`bytearray` 也照同一判据纳入 ✓ ——
-        // 先前只列容器族 ✗ ⇒ `class I(int)` 落到通用布局 ✗ ⇒ `I(5)` 报 `I() takes no arguments` ✗
-        //（参照给 `5` ✓）。纳入后子类实例沿用基类载荷 ✓，`int.__new__(I, 5)` 也能给出正确形状 ✓。
-        [
-            "dict", "list", "tuple", "set", "frozenset", "deque", "int", "str", "float", "bytes",
-            "bytearray", "bool",
-            // **描述符三族**（`P3-17` 追加 ✓）：`class abstractclassmethod(classmethod)`／
-            // `abstractstaticmethod(staticmethod)`／`abstractproperty(property)`（`Lib/abc.py` ✓）
-            // 必须**沿用基类布局** ✓ —— 否则子类落到通用 `AttributeObject` 布局 ✗ ⇒ 载荷里没有
-            // 被包的函数／fget ✗ ⇒ 描述符 `__get__`／`__set__` 读不到东西（实测：强转读到 NULL ⇒ abort ✗）。
-            // 与上面容器／数值族同一判据（基类自带 `new` 槽 ✓）；行为同 `class D(dict)` ✓。
-            "classmethod", "staticmethod", "property",
-            // **异常族**（task-46）：`class E(ValueError)` 必须沿用 `ExceptionObject` 布局 ✓
-            // —— 否则落到通用 `AttributeObject` 布局 ✗ ⇒ 载荷里没有 `args`／`__cause__`／
-            // `__traceback__`，`with_traceback`／`str(e)` 全断 ✗（实测 `E("x")` ⇒
-            // `<__main__.E object at 0x…>`／`AttributeError: 'E' object has no attribute 'args'` ✗）。
-            // 判据同容器族：基类自带 `new` 槽（`exception_new` ✓）且是 `BaseException` 的子类 ✓。
-            "BaseException",
-            // **`weakref`**（task-7）：`class KeyedRef(weakref.ref)` 必须**沿用 `WeakRefObject`
-            // 载荷** ✓ —— 否则目标根本没处存（`ref.__new__(type, ob, cb)` 当时落到
-            // `object.__new__` ⇒ 通用 `AttributeObject` ✗），而 `weakref_call` 按基类载荷读目标 ✓
-            // ⇒ 强调会读到别人的字段（实测 `null pointer dereference` abort ✗）。
-            // 动因：`Lib/importlib/_bootstrap.py` 的 `_WeakValueDictionary` 嵌套 `KeyedRef` ✓。
-            "weakref",
-            // **`types.SimpleNamespace`**（round 113）：`class AdvancedNamespace(types.SimpleNamespace)`
-            // 必须沿用 `AttributeObject` 布局与 `namespace_new`／`repr` 槽 ✓（否则子类落通用布局 ✗ ⇒
-            // `AdvancedNamespace(...)` 收不到关键字、repr 变成 `<AdvancedNamespace object …>` ✗）。
-            "SimpleNamespace",
-        ]
-            .iter()
-            .find_map(|name| {
-                let family = instance.type_named(name)?;
-                pruned.iter().copied().find(|base| {
-                    // SAFETY: base 由注册表持有。
-                    instance.is_subtype(*base, family)
-                        && unsafe { base.as_ref() }.slots().new.is_some()
-                })
-            })
+        select_builtin_layout_base(instance, &pruned)
     } else {
         None
     };

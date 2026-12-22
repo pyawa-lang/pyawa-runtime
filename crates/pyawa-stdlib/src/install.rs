@@ -291,6 +291,8 @@ pub fn install(instance: &pyawa_core::Instance, program: &str, arguments: &[Stri
     // **`errno`**（第 134 轮）：它的常量按 `CM-20` 由**宿主注入**到实例 ✓ ⇒ 从实例取整表 ✓
     //（`PLAN` §9.4 第 4 条点名它是"不依赖能力域的第一个 stdlib 模块" ✓，也是 M3 档位里的一个 ✓）。
     {
+        // **`CM-19`**：让 core 的 `OSError(errno, …)` 能查到与 errno 模块同一份子类映射。
+        instance.set_oserror_class_lookup(errno_module::oserror_class_for_value);
         let constants = instance.platform_constants();
         let namespace = errno_module::build(instance, &constants);
         instance.register_namespace_native_modules(namespace, errno_module::NAME);

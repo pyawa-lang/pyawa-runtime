@@ -114,6 +114,7 @@ impl Instance {
                 "__init__",
                 crate::builtin::object::object_init_native as crate::NativeFn,
             ),
+            (self.hot_type(HotId::BaseException).expect("BaseException 已登记"), "__init__", crate::builtin_objects::exception_init_native as crate::NativeFn), (self.hot_type(HotId::OSError).expect("OSError 已登记"), "__init__", crate::builtin_objects::oserror_init_native as crate::NativeFn),
             // **`object.__init_subclass__`** ✓（第 722 轮）：`Lib/random.py:225` 一族在
             // `super().__init_subclass__(**kwargs)` 里要默认实现 ✓（先前 `object` 上没有这个名字 ✗）。
             (
