@@ -258,6 +258,31 @@ pub(crate) fn float_fromhex_native(
     Ok(instance.new_float(value))
 }
 
+/// 把有限 `value` 乘以 `2**exponent`；分块缩放覆盖次正规与溢出边界。
+fn scale_by_power_of_two(mut value: f64, mut exponent: i64) -> f64 {
+    if value == 0.0 {
+        return value;
+    }
+    while exponent > 1023 {
+        value *= f64::from_bits(((1023 + 1023) as u64) << 52);
+        exponent -= 1023;
+        if value.is_infinite() {
+            return value;
+        }
+    }
+    while exponent < -1022 {
+        value *= f64::from_bits(((1023 - 1022) as u64) << 52);
+        exponent += 1022;
+        if value == 0.0 {
+            return value;
+        }
+    }
+    if exponent != 0 {
+        value *= f64::from_bits(((exponent + 1023) as u64) << 52);
+    }
+    value
+}
+
 /// 解析十六进制浮点串（`float.fromhex` 的实现）。
 ///
 /// 做法：尾数用 `u128` 累积（≤ 32 个十六进制位 ⇒ 精确），再乘 `2^(p - 4×小数位)`（2 的幂
@@ -321,15 +346,16 @@ fn parse_hex_float(text: &str) -> Option<f64> {
             value = value * 16.0 + f64::from(character.to_digit(16)?);
         }
     }
-    // 2 的幂缩放：`2^(exponent - 4×fraction_len)`
+    // 2 的幂缩放：`2^(exponent - 4×fraction_len)`；次正规指数不能用 `powi`
+    //（`2^-1074` 处 `powi` 会下溢成 0），分块乘精确的 2 的幂并让硬件按 IEEE 舍入。
     let binary_exponent = exponent - 4 * i64::try_from(fraction_text.len()).ok()?;
-    if binary_exponent > 1100 {
+    if binary_exponent > 10_000 {
         return Some(f64::INFINITY.copysign(if negative { -1.0 } else { 1.0 }));
     }
-    if binary_exponent < -1200 {
+    if binary_exponent < -10_000 {
         return Some(f64::from_bits(0).copysign(if negative { -1.0 } else { 1.0 }));
     }
-    value *= 2.0f64.powi(binary_exponent as i32);
+    value = scale_by_power_of_two(value, binary_exponent);
     Some(if negative { -value } else { value })
 }
 

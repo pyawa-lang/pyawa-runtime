@@ -10,12 +10,28 @@ pub(crate) fn prod_native(
     args: &[NonNull<Header>],
     kwargs: &[(NonNull<Header>, NonNull<Header>)],
 ) -> Result<NonNull<Header>, ExecError> {
-    let Some(iterable) = args.first() else {
-        return Err(instance.raise_builtin_error(
-            "TypeError",
-            "prod() takes at least 1 argument (0 given)",
-        ));
-    };
+    match args.len() {
+        0 => {
+            return Err(instance.raise_builtin_error(
+                "TypeError",
+                "prod() takes exactly 1 positional argument (0 given)",
+            ))
+        }
+        1 => {}
+        2 => {
+            return Err(instance.raise_builtin_error(
+                "TypeError",
+                "prod() takes exactly 1 positional argument (2 given)",
+            ))
+        }
+        given => {
+            return Err(instance.raise_builtin_error(
+                "TypeError",
+                &format!("prod() takes at most 2 arguments ({given} given)"),
+            ))
+        }
+    }
+    let iterable = args[0];
     let mut start = instance.new_int(1);
     for (name, value) in kwargs {
         match instance.text_of(*name).unwrap_or_default() {
@@ -33,7 +49,7 @@ pub(crate) fn prod_native(
             }
         }
     }
-    let iterator = instance.iter_object(*iterable)?;
+    let iterator = instance.iter_object(iterable)?;
     let mut product = start;
     loop {
         match instance.advance_iterator(iterator) {
