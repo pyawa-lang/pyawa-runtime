@@ -543,7 +543,7 @@ pub(crate) fn build_opcode_module(instance: &pyawa_core::Instance) -> core::ptr:
     let method_type = instance
         .type_named("builtin_function_or_method")
         .expect("builtin_function_or_method 在引导期已登记");
-    let handlers: [(&str, pyawa_core::NativeFn); 13] = [
+    let handlers: [(&str, pyawa_core::NativeFn); 14] = [
         ("has_arg", has_arg_native as pyawa_core::NativeFn),
         ("has_const", has_const_native as pyawa_core::NativeFn),
         ("has_name", has_name_native as pyawa_core::NativeFn),
@@ -558,6 +558,10 @@ pub(crate) fn build_opcode_module(instance: &pyawa_core::Instance) -> core::ptr:
         ("stack_effect", stack_effect_native as pyawa_core::NativeFn),
         // **`P3-42`**：`_opcode.is_valid(op)`（`test__opcode` 直接调它）✓。
         ("is_valid", is_valid_native as pyawa_core::NativeFn),
+        (
+            "get_specialization_stats",
+            get_specialization_stats_native as pyawa_core::NativeFn,
+        ),
     ];
     for (name, handler) in handlers {
         let object = instance.alloc(pyawa_core::BuiltinFunctionObject::new(
@@ -580,7 +584,7 @@ pub(crate) fn build_opcode_module(instance: &pyawa_core::Instance) -> core::ptr:
             "has_arg", "has_const", "has_name", "has_jump", "has_free", "has_local",
             "has_exc", "get_intrinsic1_descs", "get_intrinsic2_descs",
             "get_special_method_names", "get_nb_ops", "stack_effect", "get_executor",
-            "is_valid",
+            "is_valid", "get_specialization_stats",
         ]
         .iter()
         .map(|name| instance.new_str(name))
@@ -700,24 +704,22 @@ pub(crate) fn get_nb_ops_native(
 /// `_opcode.stack_effect(op, oparg=None, jump=None)` ✓：转发到 `pyawa-core` 的同一张栈效应表 ✓。
 pub(crate) fn stack_effect_native(
     instance: &pyawa_core::Instance,
-    _bound: Option<core::ptr::NonNull<pyawa_core::Header>>,
+    bound: Option<core::ptr::NonNull<pyawa_core::Header>>,
     args: &[core::ptr::NonNull<pyawa_core::Header>],
+    kwargs: &[(core::ptr::NonNull<pyawa_core::Header>, core::ptr::NonNull<pyawa_core::Header>)],
+) -> Result<core::ptr::NonNull<pyawa_core::Header>, pyawa_core::ExecError> {
+    // `_opcode` 的 Python 可见口径与 `opcode.rs` 的包装共用一份实现。
+    crate::opcode::stack_effect_native(instance, bound, args, kwargs)
+}
+
+/// `_opcode.get_specialization_stats()`：本层不做 CPython 式特化 ⇒ `None`。
+fn get_specialization_stats_native(
+    instance: &pyawa_core::Instance,
+    _bound: Option<core::ptr::NonNull<pyawa_core::Header>>,
+    _args: &[core::ptr::NonNull<pyawa_core::Header>],
     _kwargs: &[(core::ptr::NonNull<pyawa_core::Header>, core::ptr::NonNull<pyawa_core::Header>)],
 ) -> Result<core::ptr::NonNull<pyawa_core::Header>, pyawa_core::ExecError> {
-    let opcode = args
-        .first()
-        .and_then(|value| instance.int_of(*value))
-        .and_then(|value| value.to_i64())
-        .and_then(|value| u16::try_from(value).ok());
-    let oparg = args.get(1).and_then(|value| instance.int_of(*value)).and_then(|value| value.to_i64());
-    let jump = args.get(2).map(|value| instance.truth_of(*value));
-    let Some(opcode) = opcode else {
-        return Err(instance.raise_builtin_error("TypeError", "stack_effect: 第一个实参要是 opcode 编号"));
-    };
-    match pyawa_core::opcode::stack_effect(opcode, oparg, jump) {
-        Ok(effect) => Ok(instance.new_int(effect as i64)),
-        Err(_) => Err(instance.raise_builtin_error("ValueError", "stack_effect: 未知 opcode")),
-    }
+    Ok(instance.retain(instance.singletons().none()))
 }
 
 /// `_opcode.get_executor(code, offset=None)` ⇒ **如实报未接线** ✓（JIT 执行器；运行期才用 ✓）。
