@@ -377,7 +377,8 @@ impl Instance {
         let enumerate_type = self.alloc_type_raw(
             "enumerate",
             core::mem::size_of::<crate::builtin_objects::ItStateObject>(),
-            crate::builtin_objects::ItStateObject::slots(),
+            crate::builtin_objects::ItStateObject::slots()
+                .with_new(crate::builtin_objects::enumerate_construct),
         );
         assert!(
             self.register_bases(

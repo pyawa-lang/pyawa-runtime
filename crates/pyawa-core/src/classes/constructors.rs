@@ -23,7 +23,7 @@ pub fn build_class_from_parts(
 const BUILTIN_LAYOUT_FAMILIES: &[&str] = &[
     "dict", "list", "tuple", "set", "frozenset", "deque", "int", "str", "float", "bytes",
     "bytearray", "bool", "complex", "classmethod", "staticmethod", "property", "BaseException",
-    "weakref", "SimpleNamespace",
+    "weakref", "SimpleNamespace", "enumerate",
 ];
 
 fn prune_base_types(

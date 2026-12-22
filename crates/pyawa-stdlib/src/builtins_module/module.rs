@@ -188,7 +188,7 @@ pub fn build(instance: &Instance) -> NonNull<Header> {
     // `type` 也改指**元类型** ✓（第 183 轮：劫持"调用类"的毛病已修 ✓ ——
     // `call_callable` 现在只在**元类型自身**被调用时走它的 call 槽 ✓，`C(...)` 一律走实例化 ✓）。
     // **逐个改指** ✓（第 184 轮：一次一个名字 ＋ 每次跑闸门 ✓ —— 第 181 轮一次五个当场红 ✗）。
-    for name in ["int", "dict", "type", "list", "tuple", "set", "frozenset", "str", "range", "memoryview", "complex", "float", "bool", "bytes", "bytearray", "slice", "object"] {
+    for name in ["int", "dict", "type", "list", "tuple", "set", "frozenset", "str", "range", "memoryview", "complex", "float", "bool", "bytes", "bytearray", "slice", "object", "enumerate"] {
     // **`str` 已改指** ✓（第 185 轮：`str_new` 的构造槽补齐了 ✓ —— 第 184 轮退回的原因 ✓）。
         if let Some(ty) = instance.type_named(name) {
             instance.dict_set(namespace, name, ty.cast());
@@ -298,6 +298,30 @@ pub fn build(instance: &Instance) -> NonNull<Header> {
             complex_dunder_new_native as pyawa_core::NativeFn,
         );
         instance.set_type_attribute(complex_type, "__new__", own);
+    }
+
+    // **`enumerate.__new__`**（round 51）：类型化后的构造入口（接收 class ＋ 关键字）——
+    // 关键字通道只有 `__new__` 有；`new` 槽只留作无法接收关键字的兜底。
+    if let Some(enumerate_type) = instance.type_named("enumerate") {
+        let own = make_native(
+            instance,
+            "__new__",
+            pyawa_core::enumerate_dunder_new_native as pyawa_core::NativeFn,
+        );
+        instance.set_type_attribute(enumerate_type, "__new__", own);
+        // 实例方法放进类型字典 ⇒ `class E(enumerate)` 也能沿 MRO 继承；父类实例的迭代仍走
+        // 迭代器专用快路，属性面与子类协议共用同一批原生函数。
+        if let Some(namespace) = instance.type_namespace(enumerate_type.cast()) {
+            for (name, handler) in [
+                ("__iter__", pyawa_core::enumerate_iter_native as pyawa_core::NativeFn),
+                ("__next__", pyawa_core::enumerate_next_native as pyawa_core::NativeFn),
+                ("__reduce__", pyawa_core::enumerate_reduce_native as pyawa_core::NativeFn),
+                ("__reduce_ex__", pyawa_core::enumerate_reduce_native as pyawa_core::NativeFn),
+            ] {
+                let method = make_native(instance, name, handler);
+                instance.dict_set(namespace, name, method);
+            }
+        }
     }
 
     // **数据类型的 `__str__`／`__repr__` 进类型字典** ✓（第 411 轮，task-22 G3 ✓）：

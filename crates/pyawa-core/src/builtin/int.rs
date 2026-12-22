@@ -3,7 +3,7 @@
 //! **`int` 族** —— 从 `builtin_objects.rs` **原样搬来** ✓（纯移动 ✓、零逻辑改动 ✓）。
 //!
 //! * 派发表 `int_method_native` **不搬** ✓（族之间的粘合层 ✓）；
-//! * 仍在原处的被引用项：`bound_int`、`bytes_getattr`、`digit_limit_message`、`parse_decimal` ✓；
+//! * 仍在原处的被引用项：`bytes_getattr`、`digit_limit_message`、`parse_decimal` ✓；
 //! * `use` 块照抄原文件 ✓（`cargo fix` 随后删多余的 ✓），缺失项由自愈循环补 ✓。
 
 use crate::HotId;
@@ -13,7 +13,7 @@ use crate::executor::{attribute_lookup, call_callable, Attribute, ExecError};
 use core::ptr::NonNull;
 use crate::header::Header;
 use crate::instance::Instance;
-use crate::builtin_objects::{bound_int, digit_limit_message, parse_decimal};
+use crate::builtin_objects::{digit_limit_message, parse_decimal};
 
 
 /// **`__int__`／`__index__`** ✓（第 722 轮 ✓）：`int(x)` 对**非内建数**要落到这两个协议上 ✓
@@ -159,39 +159,91 @@ pub unsafe fn int_getattr(
     Some(bound.into_raw().cast::<Header>())
 }
 
-/// `int.to_bytes(length, byteorder, *, signed=False)` ✓（第 195 轮：`signed=True` **如实报未接线** ✗）。
+/// `int.to_bytes(length=1, byteorder='big', *, signed=False)` ✓：任意精度、二进制补码与关键字
+/// （round 51：先前只认 `i64`／只收位置参数 ⇒ 大整数 pickle 在 `encode_long` 处报
+/// "descriptor needs an int"／"to_bytes() missing byteorder"）。
 pub(crate) fn int_to_bytes_native(
     instance: &Instance,
     bound: Option<NonNull<Header>>,
     args: &[NonNull<Header>],
     kwargs: &[(NonNull<Header>, NonNull<Header>)],
 ) -> Result<NonNull<Header>, crate::ExecError> {
-    let value = bound_int(instance, bound)?;
-    let Some(length_object) = args.first() else {
-        return Err(instance.raise_builtin_error("TypeError", "to_bytes() missing length"));
+    let Some(owner) = bound else {
+        return Err(instance.raise_builtin_error("TypeError", "descriptor needs an int"));
     };
-    let Some(length) = instance.int_value(*length_object) else {
-        return Err(instance.raise_builtin_error("TypeError", "length must be an int"));
+    let Some(value) = instance.int_of(owner) else {
+        return Err(instance.raise_builtin_error("TypeError", "descriptor needs an int"));
     };
-    let Some(order_object) = args.get(1) else {
-        return Err(instance.raise_builtin_error("TypeError", "to_bytes() missing byteorder"));
-    };
-    let Some(order) = instance.text_of(*order_object) else {
-        return Err(instance.raise_builtin_error("TypeError", "byteorder must be a str"));
-    };
-    // **`signed=` 如实报未接线** ✗（随后补 ✓）—— 不静默按无符号算 ✗。
+    if args.len() > 2 {
+        return Err(instance.raise_builtin_error(
+            "TypeError",
+            &format!(
+                "to_bytes() takes at most 2 positional arguments ({} given)",
+                args.len()
+            ),
+        ));
+    }
+    let mut length_object = args.first().copied();
+    let mut order_object = args.get(1).copied();
+    let mut signed = false;
     for (key, value_object) in kwargs {
-        if instance.text_of(*key).as_deref() == Some("signed") {
-            let truthy = !matches!(instance.int_value(*value_object), Some(0))
-                && instance.type_of(*value_object) != instance.singletons().none_type();
-            if truthy {
-                return Err(crate::ExecError::Unsupported {
-                    opcode: 0,
-                    what: "int.to_bytes(signed=True)：二进制补码形态随后补",
-                });
+        match instance.text_of(*key) {
+            Some("length") => {
+                if length_object.is_some() {
+                    return Err(instance.raise_builtin_error(
+                        "TypeError",
+                        "argument for to_bytes() given by name ('length') and position (1)",
+                    ));
+                }
+                length_object = Some(*value_object);
+            }
+            Some("byteorder") => {
+                if order_object.is_some() {
+                    return Err(instance.raise_builtin_error(
+                        "TypeError",
+                        "argument for to_bytes() given by name ('byteorder') and position (2)",
+                    ));
+                }
+                order_object = Some(*value_object);
+            }
+            Some("signed") => {
+                signed = !matches!(instance.int_value(*value_object), Some(0))
+                    && instance.type_of(*value_object) != instance.singletons().none_type();
+            }
+            Some(other) => {
+                return Err(instance.raise_builtin_error(
+                    "TypeError",
+                    &format!("to_bytes() got an unexpected keyword argument '{other}'"),
+                ))
+            }
+            None => {
+                return Err(instance.raise_builtin_error(
+                    "TypeError",
+                    "to_bytes() keywords must be strings",
+                ))
             }
         }
     }
+    let length = match length_object {
+        Some(object) => instance.int_value(object).ok_or_else(|| {
+            let name = instance.type_name(instance.type_of(object));
+            instance.raise_builtin_error(
+                "TypeError",
+                &format!("'{name}' object cannot be interpreted as an integer"),
+            )
+        })?,
+        None => 1,
+    };
+    let order = match order_object {
+        Some(object) => instance.text_of(object).ok_or_else(|| {
+            let name = instance.type_name(instance.type_of(object));
+            instance.raise_builtin_error(
+                "TypeError",
+                &format!("to_bytes() argument 'byteorder' must be str, not {name}"),
+            )
+        })?,
+        None => "big",
+    };
     let big_endian = match order {
         "big" => true,
         "little" => false,
@@ -202,27 +254,47 @@ pub(crate) fn int_to_bytes_native(
             ))
         }
     };
-    if length < 0 || value < 0 {
+    if length < 0 {
+        return Err(instance.raise_builtin_error("ValueError", "length argument must be non-negative"));
+    }
+    let big = value.to_bigint();
+    if !signed && big.signum() < 0 {
         return Err(instance.raise_builtin_error(
             "OverflowError",
             "can't convert negative int to unsigned",
         ));
     }
-    let mut bytes = vec![0u8; length as usize];
-    let mut remaining = value as u64;
-    for index in 0..length as usize {
-        let byte = (remaining & 0xFF) as u8;
-        let position = if big_endian { length as usize - 1 - index } else { index };
-        bytes[position] = byte;
-        remaining >>= 8;
+    let length_bits = (length as u64).saturating_mul(8);
+    let write_bytes = |number: &crate::bigint::BigInt| -> Vec<u8> {
+        let mut bytes = vec![0u8; length as usize];
+        for index in 0..length as usize {
+            let position = if big_endian { length as usize - 1 - index } else { index };
+            bytes[position] = (number.top_bits_u64((index as u64) * 8) & 0xFF) as u8;
+        }
+        bytes
+    };
+    if signed && big.signum() < 0 {
+        if length == 0 {
+            return Err(instance.raise_builtin_error("OverflowError", "int too big to convert"));
+        }
+        let modulus = crate::bigint::BigInt::from_u64(1)
+            .shl(length_bits)
+            .ok_or_else(|| instance.raise_builtin_error("OverflowError", "int too big to convert"))?;
+        let encoded = modulus.add(&big);
+        if encoded.signum() < 0 || encoded.bit_length() != length_bits {
+            return Err(instance.raise_builtin_error("OverflowError", "int too big to convert"));
+        }
+        return Ok(instance.new_bytes(&write_bytes(&encoded)));
     }
-    if remaining != 0 {
-        return Err(instance.raise_builtin_error(
-            "OverflowError",
-            "int too big to convert",
-        ));
+    let fits = if signed {
+        big.bit_length() < length_bits || (length == 0 && big.is_zero())
+    } else {
+        big.bit_length() <= length_bits
+    };
+    if !fits {
+        return Err(instance.raise_builtin_error("OverflowError", "int too big to convert"));
     }
-    Ok(instance.new_bytes(&bytes))
+    Ok(instance.new_bytes(&write_bytes(&big)))
 }
 
 /// `int.from_bytes(bytes, byteorder, *, signed=False)` ✓（第 722 轮 ✓）：`Lib/ipaddress.py`
