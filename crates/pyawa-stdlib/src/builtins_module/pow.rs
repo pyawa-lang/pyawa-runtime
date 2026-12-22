@@ -42,14 +42,20 @@ pub(crate) fn pow_native(
             .ok_or_else(|| instance.raise_builtin_error("TypeError", "pow() 的底数无法转浮点"))?;
         let exponent = float_exponent
             .ok_or_else(|| instance.raise_builtin_error("TypeError", "pow() 的指数无法转浮点"))?;
-        let result = base.powf(exponent);
-        if base == 0.0 && exponent < 0.0 {
+        if base == 0.0 && exponent.is_finite() && exponent < 0.0 {
             return Err(instance.raise_builtin_error(
                 "ZeroDivisionError",
                 "0.0 cannot be raised to a negative power",
             ));
         }
-        return Ok(instance.new_float(result));
+        if base < 0.0 && base.is_finite() && exponent.is_finite() && exponent.fract() != 0.0 {
+            return pyawa_core::executor::arithmetic::complex_power(
+                instance,
+                (base, 0.0),
+                (exponent, 0.0),
+            );
+        }
+        return Ok(instance.new_float(base.powf(exponent)));
     }
     if args.len() == 3 && (wants_float || is_float_input(args[0]) || is_float_input(args[1])) {
         return Err(instance.raise_builtin_error(

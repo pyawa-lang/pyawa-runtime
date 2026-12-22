@@ -604,6 +604,17 @@ fn float_bytes_source(instance: &Instance, object: NonNull<Header>) -> Option<Ve
     if let Some(bytes) = instance.bytes_like_value(object) {
         return Some(bytes);
     }
+    if let Some(array_type) = instance.type_named("array") {
+        if instance.is_subtype(instance.type_of(object), array_type) {
+            if let Some(data) = instance.attribute_optional_of(object, "_data").ok().flatten() {
+                let bytes = instance.bytes_value(data).map(|bytes| bytes.to_vec());
+                instance.release(data);
+                if let Some(bytes) = bytes {
+                    return Some(bytes);
+                }
+            }
+        }
+    }
     let (source, _format, _itemsize, offset, nbytes) =
         crate::builtin_objects::memoryview_fields(instance, object)?;
     let bytes = crate::builtin_objects::memoryview_source_bytes(instance, source)?;
