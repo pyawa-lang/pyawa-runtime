@@ -14,5 +14,7 @@ mod state;
 pub(crate) use state::*;
 pub use state::{GeneratorObject, AsendObject, IteratorObject, ItStateKind, ItStateObject, CountIteratorObject, coroutine_repr, async_generator_repr};
 mod getattr;
+mod length_hint;
 pub(crate) use getattr::*;
 pub use getattr::{iterator_getattr, range_iterator_getattr, callable_iterator_getattr, cache_builtin_iterator_function, SequenceIteratorObject, CallableIteratorObject};
+pub(crate) use length_hint::*;

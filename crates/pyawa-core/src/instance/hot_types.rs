@@ -160,6 +160,7 @@ hot_ids! {
     Zip => "zip",
     Map => "map",
     Filter => "filter",
+    Enumerate => "enumerate",
     ZipLongest => "zip_longest",
     Pairwise => "pairwise",
     Batched => "batched",

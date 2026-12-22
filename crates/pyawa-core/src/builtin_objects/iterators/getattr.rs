@@ -168,6 +168,10 @@ pub unsafe fn iterator_getattr(
             let handler: crate::NativeFn = iterator_setstate_native;
             Some(bind_iterator_method(instance, ptr, "__setstate__", handler))
         }
+        "__length_hint__" => {
+            let handler: crate::NativeFn = iterator_length_hint_native;
+            Some(bind_iterator_method(instance, ptr, "__length_hint__", handler))
+        }
         _ => None,
     }
 }

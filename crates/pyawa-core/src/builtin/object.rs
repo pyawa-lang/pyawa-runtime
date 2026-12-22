@@ -220,7 +220,6 @@ pub fn object_reduce_ex_native(
     // **类型自己覆写的 `__reduce__` 优先**（round 111）：参照的 `object.__reduce_ex__` 先看
     // `type(obj).__reduce__` 是不是 object 那份，是覆写就**直接调它** ✓。本层的迭代器把
     // `__reduce__` 挂在 **getattr 槽**（`iterator_getattr`）上 ⇒ 这里要能取到它 ✓
-    //（`pickle` 的 protocol 0/1 否则走 `save_global` ⇒ `Can't pickle <class 'list_iterator'>` ✗）。
     // 内建**迭代器**一族把 `__reduce__` 挂在 **getattr 槽**（`iterator_getattr`）上 ⇒ 类型字典里
     // 查不到"自己的 `__reduce__`" ✓ ⇒ 这里按类型族点名认（与 `iterator_type_for` 同一张名单 ✓）。
     let iterator_like = [
@@ -240,11 +239,17 @@ pub fn object_reduce_ex_native(
             .type_named(name)
             .is_some_and(|base| instance.is_subtype(ty, base))
     });
+    let object_reduce = instance
+        .hot_type(HotId::Object)
+        .and_then(|object_type| instance.type_lookup(object_type, "__reduce__"));
+    let overridden_reduce = instance
+        .type_lookup(ty, "__reduce__")
+        .is_some_and(|found| Some(found) != object_reduce);
     let callable_like = instance.hot_type(HotId::BuiltinFunctionOrMethod)
         .is_some_and(|base| instance.is_subtype(ty, base))
         || instance.hot_type(HotId::Method)
             .is_some_and(|base| instance.is_subtype(ty, base));
-    if iterator_like || callable_like {
+    if iterator_like || callable_like || overridden_reduce {
         if let Some(result) = crate::executor::call::call_object_method(
             instance,
             object,

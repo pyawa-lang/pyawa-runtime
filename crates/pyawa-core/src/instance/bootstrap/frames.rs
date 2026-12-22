@@ -307,6 +307,36 @@ impl Instance {
                 .is_ok(),
             "单例表在 Instance::new 里只设一次"
         );
+
+        // **类型级 `__length_hint__`**（`operator.length_hint` 的纯 Python 实现按
+        // `type(obj).__length_hint__` 取方法）：内建序列/字典/集合/范围迭代器都应有；
+        // `callable_iterator`／`map` 等参照没有，不挂。
+        for name in [
+            "iterator",
+            "list_iterator",
+            "tuple_iterator",
+            "str_ascii_iterator",
+            "dict_keyiterator",
+            "set_iterator",
+            "bytes_iterator",
+            "bytearray_iterator",
+            "range_iterator",
+            "longrange_iterator",
+        ] {
+            let Some(iterator_type) = self.type_named(name) else {
+                continue;
+            };
+            let native = self.alloc(crate::BuiltinFunctionObject::new(
+                builtin_function_type,
+                "__length_hint__",
+                Cell::new(crate::builtin_objects::iterator_length_hint_native as crate::NativeFn),
+            ));
+            self.set_type_attribute(
+                iterator_type,
+                "__length_hint__",
+                native.into_raw().cast::<Header>(),
+            );
+        }
     }
 
 }
