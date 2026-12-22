@@ -237,6 +237,9 @@ impl Span {
 pub const INTERACTIVE_DISPLAY_HOOK: &str = "__pyawa_displayhook__";
 
 /// 见 [`INTERACTIVE_DISPLAY_HOOK`]；`mode`／`tier`／`optimization` 的契约同 [`compile`]。
+///
+/// 公开入口保持既有行为；`compile()` 的 `single` 分支走 [`compile_interactive_checked`]，
+/// 由它按 CPython 的交互式输入规则做顶层语句结构校验。
 pub fn compile_interactive(
     source: &str,
     filename: &str,
@@ -244,9 +247,142 @@ pub fn compile_interactive(
     tier: CheckTier,
     optimization: u8,
 ) -> Result<CompiledUnit, CompileError> {
+    compile_interactive_inner(source, filename, mode, tier, optimization, false, false)
+        .map(|outcome| match outcome {
+            Some(unit) => unit,
+            None => unreachable!("关闭 single 校验时不会返回不完整"),
+        })
+}
+
+/// **`compile(..., "single", flags)` 的结构校验入口**（round 48）。
+///
+/// 返回 `Ok(None)` 表示：按 `allow_incomplete`（`PyCF_ALLOW_INCOMPLETE_INPUT`）应报
+/// `_IncompleteInputError`，调用方负责把它变成对应异常。其余非法形态返回 `Syntax`。
+pub(crate) fn compile_interactive_checked(
+    source: &str,
+    filename: &str,
+    mode: Mode,
+    tier: CheckTier,
+    optimization: u8,
+    allow_incomplete: bool,
+) -> Result<Option<CompiledUnit>, CompileError> {
+    compile_interactive_inner(source, filename, mode, tier, optimization, true, allow_incomplete)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SingleValidation {
+    Ok,
+    Incomplete,
+}
+
+/// 顶层语句的**整段跨度**（`Match` 用整段，不取最后一条 `case` 体）。
+fn statement_span(statement: &Statement) -> Span {
+    match statement {
+        Statement::Match { span, .. }
+        | Statement::Annotation { span, .. }
+        | Statement::TypeAlias { span, .. }
+        | Statement::Assign { span, .. }
+        | Statement::Def { span, .. }
+        | Statement::Class { span, .. }
+        | Statement::Assert { span, .. }
+        | Statement::Delete { span, .. }
+        | Statement::AssignTuple { span, .. }
+        | Statement::AssignChained { span, .. }
+        | Statement::Import { span, .. }
+        | Statement::ImportFrom { span, .. }
+        | Statement::With { span, .. }
+        | Statement::Try { span, .. }
+        | Statement::AugAssign { span, .. }
+        | Statement::AssignSubscript { span, .. }
+        | Statement::AssignAttr { span, .. }
+        | Statement::NullCoalesceAssign { span, .. }
+        | Statement::Raise { span, .. }
+        | Statement::If { span, .. }
+        | Statement::While { span, .. }
+        | Statement::For { span, .. } => *span,
+        Statement::YieldFrom(_, span)
+        | Statement::Return(_, span)
+        | Statement::NonLocal(_, span)
+        | Statement::Global(_, span)
+        | Statement::Yield(_, span)
+        | Statement::Expression(_, span)
+        | Statement::Pass(span)
+        | Statement::Break(span)
+        | Statement::Continue(span) => *span,
+    }
+}
+
+fn statement_is_compound(statement: &Statement) -> bool {
+    matches!(
+        statement,
+        Statement::Def { .. }
+            | Statement::Class { .. }
+            | Statement::If { .. }
+            | Statement::For { .. }
+            | Statement::While { .. }
+            | Statement::With { .. }
+            | Statement::Try { .. }
+            | Statement::Match { .. }
+    )
+}
+
+/// **single 模式的顶层结构校验**（round 48；对着 CPython 3.14.4 的 `compile` 探针）：
+/// - 空／纯注释：无 `ALLOW_INCOMPLETE` ⇒ `SyntaxError: invalid syntax`，否则不完整；
+/// - 多条顶层语句不在同一源行：`SyntaxError: multiple statements found while compiling a
+///   single statement`（与 flags 无关；`1; 2` 同行仍合法）；
+/// - 单条复合语句在同一行内联、且源码无末尾换行：无 `ALLOW_INCOMPLETE` ⇒ `invalid syntax`，
+///   否则不完整（带末尾换行的内联复合语句则合法）。
+fn validate_single_source(
+    statements: &[Statement],
+    source: &str,
+    allow_incomplete: bool,
+) -> Result<SingleValidation, CompileError> {
+    if statements.is_empty() {
+        if allow_incomplete {
+            return Ok(SingleValidation::Incomplete);
+        }
+        return Err(CompileError::Syntax("invalid syntax".to_owned()));
+    }
+    let first_line = statement_span(&statements[0]).line_start;
+    if statements.len() > 1
+        && statements
+            .iter()
+            .any(|statement| statement_span(statement).line_start != first_line)
+    {
+        return Err(CompileError::Syntax(
+            "multiple statements found while compiling a single statement".to_owned(),
+        ));
+    }
+    if statements.len() == 1 && statement_is_compound(&statements[0]) {
+        let span = statement_span(&statements[0]);
+        if span.line_start == span.line_end && !source.ends_with('\n') {
+            if allow_incomplete {
+                return Ok(SingleValidation::Incomplete);
+            }
+            return Err(CompileError::Syntax("invalid syntax".to_owned()));
+        }
+    }
+    Ok(SingleValidation::Ok)
+}
+
+fn compile_interactive_inner(
+    source: &str,
+    filename: &str,
+    mode: Mode,
+    tier: CheckTier,
+    optimization: u8,
+    validate_single: bool,
+    allow_incomplete: bool,
+) -> Result<Option<CompiledUnit>, CompileError> {
     let _ = optimization;
     let lexed = lex(source, mode)?;
     let mut statements = parse_module(&lexed)?;
+    if validate_single {
+        match validate_single_source(&statements, source, allow_incomplete)? {
+            SingleValidation::Incomplete => return Ok(None),
+            SingleValidation::Ok => {}
+        }
+    }
     // **私有名改写**（`task-5`）：在**所有**下游（typecheck／符号分析／发射）之前做一次。
     // 交互式显示的包装用 `__pyawa_displayhook__`（dunder ⇒ 不受改写影响）。
     mangle::mangle_module(&mut statements);
@@ -274,7 +410,7 @@ pub fn compile_interactive(
         Span::synthetic(),
     )?;
     verify::check(&unit)?;
-    Ok(unit)
+    Ok(Some(unit))
 }
 
 /// **交互式显示**：把**模块级代码对象里**的表达式语句包成显示钩子调用 ✓（round 63）。

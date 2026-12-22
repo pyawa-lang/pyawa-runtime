@@ -600,24 +600,7 @@ pub fn compile_native(
     // **`single` 模式**：顶层表达式语句要经 `sys.displayhook` 显示（参照的交互模式 ✓）——
     // 走 `compile_interactive`（round 51）；先前按 exec 处理 ✗ ⇒ doctest 的每个表达式都
     // "Got nothing" ✗（`test_unpack_ex`／`test_pep646_syntax` 的 1F 就是这条）。
-    let unit = if mode == "single" {
-        crate::compile::compile_interactive(
-            wrapped,
-            &filename,
-            crate::compile::Mode::PurePython,
-            crate::compile::CheckTier::Shallow,
-            optimization,
-        )
-    } else {
-        crate::compile::compile(
-            wrapped,
-            &filename,
-            crate::compile::Mode::PurePython,
-            crate::compile::CheckTier::Shallow,
-            optimization,
-        )
-    }
-    .map_err(|error| {
+    let map_compile_error = |error: crate::compile::CompileError| -> ExecError {
         if let crate::compile::CompileError::Memory(message) = &error {
             return instance.raise_builtin_error("MemoryError", message);
         }
@@ -628,7 +611,31 @@ pub fn compile_native(
             return incomplete_input_error(instance, &filename, wrapped, &parser_message);
         }
         syntax_error(instance, &filename, wrapped, &parser_message)
-    })?;
+    };
+    let outcome = if mode == "single" {
+        crate::compile::compile_interactive_checked(
+            wrapped,
+            &filename,
+            crate::compile::Mode::PurePython,
+            crate::compile::CheckTier::Shallow,
+            optimization,
+            flags & PYCF_ALLOW_INCOMPLETE_INPUT != 0,
+        )
+    } else {
+        crate::compile::compile(
+            wrapped,
+            &filename,
+            crate::compile::Mode::PurePython,
+            crate::compile::CheckTier::Shallow,
+            optimization,
+        )
+        .map(Some)
+    };
+    let unit = match outcome {
+        Ok(Some(unit)) => unit,
+        Ok(None) => return Err(incomplete_input_error(instance, &filename, wrapped, "")),
+        Err(error) => return Err(map_compile_error(error)),
+    };
     // **`PyCF_DONT_IMPLY_DEDENT` + `PyCF_ALLOW_INCOMPLETE_INPUT`**（round 43）：`codeop` 的
     // 常态组合。`single` 下无末尾换行的复合语句／空源码，以及 `eval` 的空源码，参照在
     // 编译成功前仍视为不完整（见 `compile_checks::successfully_compiled_source_is_incomplete`）。
