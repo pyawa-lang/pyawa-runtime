@@ -14,6 +14,7 @@ mod defs;
 // （类体里**方法单元**引用的外层局部 ⇒ 外层函数得把它变 cell ✓）；`defs` 是私有子模块，
 // 跨兄弟模块直接取不到 ⇒ 从 `emitter` 这一层 `pub(crate) use` 一次 ✓。
 pub(crate) use self::defs::nested_unit_names;
+pub(crate) use self::defs::global_load_names;
 mod patterns;
 mod control;
 #[path = "expr/compare.rs"]

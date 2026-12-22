@@ -472,7 +472,8 @@ pub(crate) fn analyze_cells(
                 // `co_names`）✗ ⇒ `base` 不进取舍 ⇒ 外层函数不把它变 cell ⇒ 类体重编时
                 // `deref_slot` 找不到 ✗（运行期 `NameError: base`）。方法单元的名字在**嵌套 code
                 // 常量**里 ⇒ 用 `nested_unit_names` 递归收 ✓。
-                let mut class_names = probe.names.clone();
+                // 只取真正的名字读取；`co_names` 里的属性名不是自由变量引用。
+                let mut class_names = global_load_names(&probe);
                 for name in nested_unit_names(&probe) {
                     if !class_names.iter().any(|item| item == &name) {
                         class_names.push(name);
@@ -539,7 +540,8 @@ pub(crate) fn analyze_cells(
             // 那句 `LOAD_GLOBAL` 在 `c` 的 code 常量里 —— 只看 `b` 自己的 `co_names` 看不到 ✗ ⇒
             // `a` 不把 `x` 变 cell ✗ ⇒ `b` 重编时 `deref_slot(x)` 落空 ⇒ 编译期 panic
             //（"自由变量必在本层 cell／free 表里"，`test_builtin.test_exec_closure` ✓）。
-            let mut probe_names: Vec<String> = probe.names.clone();
+            // 同上：只取名字读取，不能把属性名当自由变量。
+            let mut probe_names: Vec<String> = global_load_names(&probe);
             for name in nested_unit_names(&probe) {
                 if !probe_names.iter().any(|item| item == &name) {
                     probe_names.push(name);

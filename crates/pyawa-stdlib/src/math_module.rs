@@ -31,6 +31,8 @@ mod logarithm;
 pub(crate) use logarithm::*;
 mod rounding;
 pub(crate) use rounding::*;
+mod fsum;
+pub(crate) use fsum::*;
 mod remaining;
 pub(crate) use remaining::*;
 mod extras;
