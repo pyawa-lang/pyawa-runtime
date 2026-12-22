@@ -34,8 +34,9 @@ pub(crate) fn numeric_payload(instance: &Instance, raw: NonNull<Header>) -> Opti
     }
     // SAFETY: 调用方保证 raw 是存活对象。
     let ty = unsafe { raw.as_ref() }.ty();
-    if ty == instance.hot_type(HotId::Float).expect("float 已登记") {
-        // SAFETY: 类型身份已确认。
+    let float_type = instance.hot_type(HotId::Float).expect("float 已登记");
+    if ty == float_type || instance.is_subtype(ty, float_type) {
+        // SAFETY: 类型身份已确认（float 子类布局同 float）。
         return Some(unsafe { &*raw.as_ptr().cast::<FloatObject>() }.value());
     }
     None

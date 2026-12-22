@@ -8,7 +8,7 @@ use crate::header::Header;
 use crate::instance::Instance;
 use core::ptr::NonNull;
 
-fn float_payload(instance: &Instance, object: NonNull<Header>) -> Option<f64> {
+pub(crate) fn float_payload(instance: &Instance, object: NonNull<Header>) -> Option<f64> {
     if let Some(value) = instance.float_value(object) {
         return Some(value);
     }
@@ -18,6 +18,67 @@ fn float_payload(instance: &Instance, object: NonNull<Header>) -> Option<f64> {
         return Some(unsafe { &*object.as_ptr().cast::<FloatObject>() }.value);
     }
     None
+}
+
+/// `__float__` 返回值 → double：精确 float 直接取；float 子类按弃用口径取载荷；
+/// 其余类型报参照的 `__float__ returned non-float`。
+pub(crate) fn float_result_value(
+    instance: &Instance,
+    result: NonNull<Header>,
+) -> Result<f64, crate::ExecError> {
+    if let Some(value) = instance.float_value(result) {
+        return Ok(value);
+    }
+    if let Some(value) = float_payload(instance, result) {
+        crate::executor::runtime::warn_deprecation(
+            instance,
+            "Floating point number returned by __float__, use float.__float__ instead",
+        );
+        return Ok(value);
+    }
+    let kind = instance.type_name(instance.type_of(result));
+    Err(instance.raise_builtin_error(
+        "TypeError",
+        &format!("__float__ returned non-float (type {kind})"),
+    ))
+}
+
+/// `float.__float__`：返回同值的精确 float（float 子类的默认实现也落到这里）。
+pub(crate) fn float_float_native(
+    instance: &Instance,
+    bound: Option<NonNull<Header>>,
+    args: &[NonNull<Header>],
+    kwargs: &[(NonNull<Header>, NonNull<Header>)],
+) -> Result<NonNull<Header>, crate::ExecError> {
+    if !kwargs.is_empty() {
+        return Err(instance.raise_builtin_error(
+            "TypeError",
+            "float.__float__() takes no keyword arguments",
+        ));
+    }
+    let (receiver, rest) = match (bound, args.split_first()) {
+        (Some(receiver), _) => (receiver, args),
+        (None, Some((first, rest))) => (*first, rest),
+        (None, None) => {
+            return Err(instance.raise_builtin_error(
+                "TypeError",
+                "descriptor '__float__' of 'float' object needs an argument",
+            ))
+        }
+    };
+    if !rest.is_empty() {
+        return Err(instance.raise_builtin_error(
+            "TypeError",
+            &format!("expected 0 arguments, got {}", rest.len()),
+        ));
+    }
+    let Some(value) = float_payload(instance, receiver) else {
+        return Err(instance.raise_builtin_error(
+            "TypeError",
+            "descriptor '__float__' requires a 'float' object",
+        ));
+    };
+    Ok(instance.new_float(value))
 }
 
 /// `float.__hash__`：有限值走数值哈希；NaN 按对象身份哈希（与 `object.__hash__` 一致）。

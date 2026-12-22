@@ -291,13 +291,6 @@ impl Instance {
                 "bit_length",
                 crate::builtin::int::int_bit_length_descriptor as crate::NativeFn,
             ),
-            // **`float.fromhex`**（第 406 轮 ✓）：`_pylong.py:260` 导入期
-            // `float.fromhex('0x1.a934f0979a371p-2')` ✓（类型级静态用法，与 `int.from_bytes` 同路 ✓）。
-            (
-                self.hot_type(HotId::Float).expect("float 已登记"),
-                "fromhex",
-                crate::builtin::float::float_fromhex_native as crate::NativeFn,
-            ),
             // **`float.hex` 描述符**：`test_float` 导入期 `toHex = float.hex`。
             (
                 self.hot_type(HotId::Float).expect("float 已登记"),
@@ -316,6 +309,11 @@ impl Instance {
                 self.hot_type(HotId::Int).expect("int 已登记"),
                 "__add__",
                 crate::executor::arithmetic::int_add_descriptor as crate::NativeFn,
+            ),
+            (
+                self.hot_type(HotId::Float).expect("float 已登记"),
+                "__float__",
+                crate::builtin::float_methods::float_float_native as crate::NativeFn,
             ),
             (
                 self.hot_type(HotId::Float).expect("float 已登记"),
@@ -494,6 +492,28 @@ impl Instance {
                 Cell::new(function),
             ));
             self.set_type_attribute(ty, name, native.into_raw().cast::<Header>());
+        }
+        // **`float.fromhex`／`float.from_number` 是类方法**（round 25）：必须拿到调用方
+        // 的类（子类构造走完整 `__new__`／`__init__` 协议），所以包成 `classmethod`。
+        for (name, function) in [
+            (
+                "fromhex",
+                crate::builtin::float::float_fromhex_native as crate::NativeFn,
+            ),
+            (
+                "from_number",
+                crate::builtin::float::float_from_number_native as crate::NativeFn,
+            ),
+        ] {
+            let native = self.alloc(BuiltinFunctionObject::new(
+                builtin_function_type,
+                name,
+                Cell::new(function),
+            ));
+            let native_header = native.into_raw().cast::<Header>();
+            let classmethod = crate::builtin_objects::new_classmethod(self, native_header);
+            self.release(native_header);
+            self.set_type_attribute(float_type, name, classmethod);
         }
         // **不可哈希容器的 `__hash__ = None`**（round 213）：`collections.abc.Hashable` 的
         // `_check_methods` 要求 `C.__dict__["__hash__"] **is None**`（不是"有这个名字" ✓）
