@@ -95,6 +95,12 @@ impl Instance {
     pub fn ast_parser(&self) -> Option<crate::AstParserFn> {
         self.ast_parser.get()
     }
+    pub fn set_oserror_class_lookup(&self, lookup: fn(&Instance, i64) -> &'static str) {
+        self.oserror_class_lookup.set(Some(lookup));
+    }
+    pub(crate) fn oserror_class_for_value(&self, value: i64) -> &'static str {
+        self.oserror_class_lookup.get().map(|lookup| lookup(self, value)).unwrap_or("OSError")
+    }
 
     /// 登记一个类型的 `__slots__` 槽名表（round 147）。
     pub(crate) fn register_type_slots(&self, ty: NonNull<crate::TypeObject>, names: Vec<String>) {

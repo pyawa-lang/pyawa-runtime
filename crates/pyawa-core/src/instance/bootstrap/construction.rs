@@ -22,6 +22,7 @@ impl Instance {
             not_implemented_singleton: core::cell::Cell::new(None),
             python_finalized: RefCell::new(crate::fast_hash::FastSet::default()),
             ast_parser: core::cell::Cell::new(None),
+            oserror_class_lookup: core::cell::Cell::new(None),
             text_signatures: RefCell::new(std::collections::HashMap::new()),
             builtin_function_modules: RefCell::new(std::collections::HashMap::new()),
             type_text_signatures: RefCell::new(std::collections::HashMap::new()),

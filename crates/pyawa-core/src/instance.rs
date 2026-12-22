@@ -178,6 +178,9 @@ pub struct Instance {
     /// **AST 解析回调**（round 86）：`compile(..., PyCF_ONLY_AST)` 的落点。core 不能依赖
     /// stdlib（分层）⇒ 由 `_ast` 模块在引导期登记一个函数指针 ✓（未登记时 compile 照旧报未接线 ✓）。
     ast_parser: Cell<Option<crate::AstParserFn>>,
+    /// **`OSError(errno, …)` 的 errno → 异常子类**（`CM-19`）：core 不依赖 stdlib ⇒ 由
+    /// `errno` 模块安装时登记；未登记时一律 `OSError`。
+    oserror_class_lookup: Cell<Option<fn(&Instance, i64) -> &'static str>>,
     /// **已回收类型的地址登记**（round 130）：孤儿回收把类型从 `types`/`user_types` 摘掉后，**类型本体**
     /// 仍被 `Box::leak` 保留（裸 `ty` 指针仍有效 ✓）；登记在这里让 `assert_live` 认得它 ⇒ 仍在别处的
     /// 计数引用将来释放它时不会被当野指针 ✓（round 129 曾因此悬垂）。

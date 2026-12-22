@@ -188,6 +188,17 @@ pub(crate) fn attribute_lookup_specials(
             .collect();
         return Ok(Attribute::Owned(instance.new_tuple(items))).map(Some);
     }
+    // **`type.__base__`**：直接基类的第一项；`object` 没有基类 ⇒ `None`。
+    if name == "__base__" && instance.is_type_object(object) {
+        // SAFETY: 刚判过它是类型对象，且由注册表持有。
+        let bases = unsafe { object.cast::<crate::TypeObject>().as_ref() }.bases();
+        if let Some(base) = crate::classes::primary_base(instance, &bases) {
+            // SAFETY: base 由类型注册表持有；这里新增一份交给调用方。
+            unsafe { instance.incref_object(base.cast::<Header>().as_ptr()) };
+            return Ok(Attribute::Owned(base.cast::<Header>())).map(Some);
+        }
+        return Ok(Attribute::Owned(instance.retain(instance.singletons().none()))).map(Some);
+    }
     // **`__class__`**（第 332 轮；round 74 真 bug 修 ✗）：类型对象的 `__class__` 是它的
     // **元类型** ✓（`class Meta(type)` 的 `C.__class__ is Meta` ✓ —— 先前一律给 `type` ✗ ⇒
     // 自定义元类的类全都答错；`test_metaclass` 的 doctest `C.__class__ is M` 实测 False ✗）。

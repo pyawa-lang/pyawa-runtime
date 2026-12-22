@@ -597,11 +597,36 @@ pub unsafe fn exception_new(
     args: &[NonNull<Header>],
     instance: &Instance,
 ) -> Result<NonNull<Header>, crate::ExecError> {
+    let mut class = class;
+    // **`OSError(errno, …)` 的类映射**（`CM-19`）：只有精确 `OSError` 才映射；子类保持自己。
+    if instance.hot_type(HotId::OSError).is_some_and(|oserror| class == oserror) {
+        if let Some(value) = args.first().and_then(|argument| instance.int_value(*argument)) {
+            let name = instance.oserror_class_for_value(value);
+            if name != "OSError" {
+                if let Some(mapped) = instance.type_named(name) {
+                    class = mapped;
+                }
+            }
+        }
+    }
+    // 参照的 `OSError.__new__`：子类**自己**定义了 `__init__` 时，把 `args` 留空，交给
+    // 那个 `__init__`（含 `super().__init__(...)`）决定；否则照常填入构造实参。
+    let oserror_subtype = instance
+        .hot_type(HotId::OSError)
+        .is_some_and(|oserror| instance.is_subtype(class, oserror));
+    let custom_init = oserror_subtype
+        && instance.type_lookup_owner(class, "__init__").is_some_and(|(owner, _)| {
+            Some(owner) != instance.hot_type(HotId::OSError)
+                && Some(owner) != instance.hot_type(HotId::BaseException)
+                && Some(owner) != instance.hot_type(HotId::Object)
+        });
     let mut stored: Vec<NonNull<Header>> = Vec::with_capacity(args.len());
-    for argument in args {
-        // SAFETY: 调用方保证实参存活。
-        unsafe { instance.incref_object(argument.as_ptr()) };
-        stored.push(*argument);
+    if !custom_init {
+        for argument in args {
+            // SAFETY: 调用方保证实参存活。
+            unsafe { instance.incref_object(argument.as_ptr()) };
+            stored.push(*argument);
+        }
     }
     let object = instance.alloc(ExceptionObject::new(
         class,
@@ -611,5 +636,22 @@ pub unsafe fn exception_new(
         core::cell::Cell::new(false),
         core::cell::RefCell::new(None),
     ));
-    Ok(object.into_raw().cast::<Header>())
+    let exception = object.into_raw().cast::<Header>();
+    // **`BlockingIOError.characters_written`**：第三实参是整数时挂上（参照只在有该值时暴露）。
+    let blocking_subtype = instance
+        .type_named("BlockingIOError")
+        .is_some_and(|blocking| instance.is_subtype(class, blocking));
+    if blocking_subtype {
+        if let Some(third) = args.get(2) {
+            if instance.int_of(*third).is_some() {
+                if let Err(error) =
+                    instance.set_attribute_value(exception, "characters_written", *third)
+                {
+                    instance.release(exception);
+                    return Err(error);
+                }
+            }
+        }
+    }
+    Ok(exception)
 }
