@@ -423,14 +423,17 @@ impl Emitter {
             let mut regions = cleanup.async_regions.clone();
             regions.sort_unstable();
             let mut cursor = cleanup.region_start;
+            // 保护区内栈上留着「旧目标值 × slots.len() ＋ 容器」；异常表深度必须全部保留，
+            // 否则多目标（如 `for k, v in …`）展开时少一格，清理块会以缺栈状态执行（StackUnderflow）。
+            let keep = self.handler_depth + cleanup.slots.len() + 1;
             for (start, end) in regions {
                 if start > cursor {
-                    self.record_exception(cursor, start.min(cleanup.region_end), target, self.handler_depth + 2, false);
+                    self.record_exception(cursor, start.min(cleanup.region_end), target, keep, false);
                 }
                 cursor = cursor.max(end);
             }
             if cursor < cleanup.region_end {
-                self.record_exception(cursor, cleanup.region_end, target, self.handler_depth + 2, false);
+                self.record_exception(cursor, cleanup.region_end, target, keep, false);
             }
         }
         Ok(())

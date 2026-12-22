@@ -279,6 +279,14 @@ pub(crate) fn attribute_lookup_specials(
                 flags |= 1 << 6;
             }
         }
+        if let Some(abstracts) = instance.attribute_optional_discarding(object, "__abstractmethods__") {
+            let has_abstract = instance.truthiness_of(abstracts).unwrap_or(false);
+            // SAFETY: abstracts 是新引用。
+            unsafe { instance.release_object(abstracts.as_ptr()) };
+            if has_abstract {
+                flags |= 1 << 20; // TPFLAGS_IS_ABSTRACT
+            }
+        }
         return Ok(Attribute::Owned(instance.new_int(flags as i64))).map(Some);
     }
     if name == "__module__" && instance.is_type_object(object) {

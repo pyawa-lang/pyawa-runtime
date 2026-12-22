@@ -165,17 +165,40 @@ pub(crate) fn find_defining_class(
     instance: &Instance,
     code: NonNull<Header>,
     this: NonNull<Header>,
+    class_name: &str,
 ) -> Option<NonNull<Header>> {
     if instance.is_type_object(this) {
         // SAFETY: `is_type_object` 刚确认 ⇒ 载荷是 `TypeObject`，由注册表持有。
         let self_type = this.cast::<crate::TypeObject>();
+        if let Some(found) = scan_mro_for_name(self_type, class_name) {
+            return Some(found);
+        }
+        if let Some(found) = scan_mro_for_name(instance.type_of(this), class_name) {
+            return Some(found);
+        }
         if let Some(found) = scan_mro_for_code(instance, code, self_type) {
             return Some(found);
         }
         // 元类里定义的 `__new__`／classmethod：定义类是 `type(this)` 的 MRO 上的那个类。
         return scan_mro_for_code(instance, code, instance.type_of(this));
     }
-    scan_mro_for_code(instance, code, instance.type_of(this))
+    let this_type = instance.type_of(this);
+    if let Some(found) = scan_mro_for_name(this_type, class_name) {
+        return Some(found);
+    }
+    scan_mro_for_code(instance, code, this_type)
+}
+
+fn scan_mro_for_name(
+    root: NonNull<crate::TypeObject>,
+    class_name: &str,
+) -> Option<NonNull<Header>> {
+    for entry in unsafe { root.as_ref() }.mro() {
+        if unsafe { entry.as_ref() }.name() == class_name {
+            return Some(entry.cast::<Header>());
+        }
+    }
+    None
 }
 
 /// 沿 `root` 的 MRO **由近到远**找"类字典里持有 `code` 那个函数"的类。
@@ -253,9 +276,6 @@ pub(crate) fn function_has_code(
         && unsafe { &*candidate.as_ptr().cast::<FunctionObject>() }.code() == code
 }
 
-/// 取零参 `super()` 的第一个实参（`self`）。若该槽被编译成 cell（方法里有嵌套函数捕获
-/// `self`，如 `RawConfigParser.items` 的 lambda），`frame.local(0)` 给的是 **cell 对象**，
-/// 必须再取 cell 的内容；否则 `super()` 会拿一个 cell 当 `__self__`，MRO 变成 `[cell, object]`。
 fn super_self(frame: &crate::Frame) -> Option<NonNull<Header>> {
     let value = frame.local(0).ok().flatten()?;
     if frame.cell_index(0).is_some() {
@@ -266,16 +286,7 @@ fn super_self(frame: &crate::Frame) -> Option<NonNull<Header>> {
     }
 }
 
-/// **`super()`**（**零参**）✓（第 233 轮）：从**当前帧**取 `self` ✓，从 `co_qualname` 取**定义该方法的类名** ✓
-///（`A.hi` ⇒ `A` ✓，在**当前全局**里查 ✓）。
-///
-/// **快路 ⇒ 慢路**（task-6 ✓）：模块级类走的仍是"全局按名字查"的**快路** ✓（`super()` 很热 ⇒ 不能给快路加扫描）；
-/// 查不到时走**慢路**：用**当前帧的 code** 在 `type(self)` 的 MRO 里反查"类字典持有这个函数"的那个类
-/// （＝参照里 `__class__` cell 给出的**定义类** ✓）—— 函数里／嵌套定义的类不在全局里，只能这样定位 ✓。
-/// 慢路也查不到 ⇒ **保留原来的报错** ✓（不吞错 ✓）。
-///
-/// **如实说** ✗：只接**零参**形式 ✓；慢路按"函数 code 相同"认定义类 ⇒ 把同一个函数**别名**给另一个类
-/// （`B.f = A.f`）时认不出编译期那个 `__class__` cell（取 MRO 上**最近**的匹配 ✓，如实差异）。
+/// 零参 `super()`：从当前帧取 `self`，并按 `co_qualname` 定位定义类（局部类走慢路）。
 pub fn super_new(
     instance: &Instance,
     _bound: Option<NonNull<Header>>,
@@ -307,7 +318,7 @@ pub fn super_new(
     } else {
         // **慢路**：函数里／嵌套定义的类不在全局里 ⇒ 按"类字典持有当前 code"反查定义类。
         let this = super_self(frame);
-        match this.and_then(|value| find_defining_class(instance, code_header, value)) {
+        match this.and_then(|value| find_defining_class(instance, code_header, value, &class_name)) {
             Some(found) => found,
             // 慢路也找不到 ⇒ **保留原来的报错**（不吞错 ✓）。
             None => {

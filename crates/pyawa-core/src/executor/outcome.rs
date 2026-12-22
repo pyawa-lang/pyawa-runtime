@@ -324,12 +324,19 @@ pub(crate) fn super_lookup(
     // `Protocol.__init_subclass__` 链与 `generic_init_subclass_native` 的简化判断互相踩 ✗。
     // 已回退；菱形 `__init_subclass__` 的次序（`test_subclassinit.test_init_subclass_diamond`）
     // 留作 typing 那格按参照对齐后再修 ✓）。
-    let this_type = if (name == "__new__" || name == "__init_subclass__")
-        && instance.is_type_object(this)
-    {
-        // **`__init_subclass__` 也是隐式 classmethod**（round 68 试）：`cls` 就是**正在创建的类** ⇒
-        // 零参 `super()` 必须看**那个类自己的 MRO** ✓（`test_subclassinit.test_init_subclass_diamond` ✓）。
-        this.cast::<TypeObject>()
+    let this_type = if instance.is_type_object(this) {
+        // `__self__` 是类对象且定义类在它的 MRO 里（普通/隐式 classmethod）⇒ 用该类自己的 MRO；
+        // 定义类是元类自身（如 `_ProtocolMeta.__init__` 里的 `super()`）⇒ 用 `type(__self__)` 的 MRO。
+        let own = this.cast::<TypeObject>();
+        let contains = unsafe { own.as_ref() }
+            .mro()
+            .iter()
+            .any(|entry| *entry == stop);
+        if contains {
+            own
+        } else {
+            instance.type_of(this)
+        }
     } else {
         instance.type_of(this)
     };

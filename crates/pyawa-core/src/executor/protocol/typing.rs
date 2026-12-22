@@ -509,6 +509,28 @@ pub(crate) fn install_property_descriptors(instance: &Instance) {
         "__delete__",
         crate::builtin::property::property_descriptor_delete as crate::NativeFn,
     );
+    if let Some(getset_type) = instance.hot_type(HotId::GetSetDescriptor) {
+        let already = instance
+            .type_lookup_owner(property_type, "__isabstractmethod__")
+            .is_some_and(|(owner, value)| {
+                owner == property_type && instance.type_of(value) == getset_type
+            });
+        if !already {
+            let descriptor = instance.descriptor_instance(
+                getset_type,
+                "property_isabstract",
+                "__isabstractmethod__",
+                Some(property_type),
+                &[],
+            );
+            if let Some(previous) =
+                instance.set_type_attribute(property_type, "__isabstractmethod__", descriptor)
+            {
+                // SAFETY: set_type_attribute 交回被顶下来的旧值那份引用。
+                unsafe { instance.release_object(previous.as_ptr()) };
+            }
+        }
+    }
 }
 
 /// **staticmethod／classmethod 的 `__get__`**（`Lib/abc.py` 的
