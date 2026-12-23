@@ -527,6 +527,7 @@ pub unsafe fn bytearray_getattr(
         // 我们给 `bytes_iterator` ✓，**如实记**这一处偏离 ✗；对 `re` 的用法无差别 ✓）。
         "__iter__" => bytearray_iter_native,
         "__mod__" => crate::executor::bytes_mod_native,
+        "copy" => super::bytearray_copy::bytearray_copy_native,
         "append" => bytearray_append_native,
         "extend" => bytearray_extend_native,
         _ => return None,
