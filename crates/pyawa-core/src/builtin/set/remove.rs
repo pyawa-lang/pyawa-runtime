@@ -26,6 +26,31 @@ pub(crate) fn check_set_element(
     Ok(())
 }
 
+/// 把用户 `__hash__` 抛出的 `TypeError` 包装成参照的 set element 文案；其余异常原样返回。
+pub(crate) fn wrap_set_hash_error(
+    instance: &Instance,
+    item: NonNull<Header>,
+    error: ExecError,
+) -> ExecError {
+    if let ExecError::Raised { exception } = &error {
+        let is_type_error = instance
+            .hot_type(HotId::TypeError)
+            .is_some_and(|base| instance.is_subtype(instance.type_of(exception.get()), base));
+        if is_type_error {
+            let message = instance
+                .exception_message_of(exception.get())
+                .unwrap_or_default();
+            let type_name = instance.type_name(instance.type_of(item));
+            exception.discard();
+            return instance.raise_builtin_error(
+                "TypeError",
+                &format!("cannot use '{type_name}' as a set element ({message})"),
+            );
+        }
+    }
+    error
+}
+
 /// 删除 `item`；返回它是否原本存在。
 pub(crate) fn remove_if_present(
     instance: &Instance,

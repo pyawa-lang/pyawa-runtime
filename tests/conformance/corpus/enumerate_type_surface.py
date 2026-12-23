@@ -80,3 +80,13 @@ g = (
     and list(reversed(range(5))) == [4, 3, 2, 1, 0]
     and list(reversed(range(1, 17, 5))) == [16, 11, 6, 1]
 )
+
+h = enumerate.__doc__ == (
+    "Return an enumerate object.\n\n"
+    "  iterable\n"
+    "    an object supporting iteration\n\n"
+    "The enumerate object yields pairs containing a count (from start, which\n"
+    "defaults to zero) and a value yielded by the iterable argument.\n\n"
+    "enumerate is useful for obtaining an indexed list:\n"
+    "    (0, seq[0]), (1, seq[1]), (2, seq[2]), ..."
+)
