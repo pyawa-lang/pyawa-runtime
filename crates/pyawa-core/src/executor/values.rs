@@ -383,12 +383,10 @@ pub(crate) fn values_equal_at(
             _ => Ok(false),
         };
     }
-    // **`set`／`frozenset`**：同族（含跨 `set`／`frozenset`——Python 允许，`{1} == frozenset({1})`
+    // **`set`／`frozenset`**：同族（含子类，含跨 `set`／`frozenset`——Python 允许，`{1} == frozenset({1})`
     // 为真）时"长度相等 ＋ 左的每一项在右里找得到"（双向包含由长度 ＋ 单向包含推出）。
-    let set_type = instance.hot_type(HotId::Set);
-    let frozen_type = instance.hot_type(HotId::FrozenSet);
-    let left_is_set = Some(left_type) == set_type || Some(left_type) == frozen_type;
-    let right_is_set = Some(right_type) == set_type || Some(right_type) == frozen_type;
+    let left_is_set = instance.hot_subtype_of_any(left_type, &[HotId::Set, HotId::FrozenSet]);
+    let right_is_set = instance.hot_subtype_of_any(right_type, &[HotId::Set, HotId::FrozenSet]);
     if left_is_set && right_is_set {
         // SAFETY: 类型身份已确认（两种集合在实现上是同一个载荷）。
         let (a, b) = unsafe {
