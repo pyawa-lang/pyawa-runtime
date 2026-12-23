@@ -49,6 +49,16 @@ fn collect_other_set(
                     &format!("unhashable type: '{bad}'"),
                 ));
             }
+            if let Err(error) =
+                crate::executor::values::key_hash_checked(instance, item)
+            {
+                instance.release(item);
+                for remaining in iter {
+                    instance.release(remaining);
+                }
+                instance.release(other);
+                return Err(error);
+            }
         }
         if let Err(error) = set_insert(instance, other, item) {
             for remaining in iter {

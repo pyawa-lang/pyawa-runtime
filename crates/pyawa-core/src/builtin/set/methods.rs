@@ -194,8 +194,8 @@ pub(crate) fn set_contains(
             instance.current_site()
         );
     }
-    match crate::executor::values::key_hash_checked(instance, item)? {
-        Some(hash) => {
+    match crate::executor::values::key_hash_checked(instance, item) {
+        Ok(Some(hash)) => {
             object.ensure_index(|candidate| crate::executor::values::key_hash(instance, candidate));
             for existing in object.candidates(hash) {
                 if crate::executor::values::values_equal_public(instance, existing, item)? {
@@ -204,7 +204,8 @@ pub(crate) fn set_contains(
             }
             return Ok(None);
         }
-        None => {}
+        Ok(None) => {}
+        Err(error) => return Err(wrap_set_hash_error(instance, item, error)),
     }
     check_set_element(instance, item, true)?;
     Ok(object
@@ -256,6 +257,7 @@ pub(crate) fn set_insert(
         }
         Ok(None) => {}
         Err(error) => {
+            let error = wrap_set_hash_error(instance, item, error);
             // SAFETY: 这份引用由调用方交来（转移语义），错误路径要归还。
             unsafe { instance.release_object(item.as_ptr()) };
             return Err(error);
@@ -702,6 +704,14 @@ pub(crate) fn set_union_native(
                                 "cannot use '{key_name}' as a set element (unhashable type: '{bad}')"
                             ),
                         ));
+                    }
+                    if let Err(error) =
+                        crate::executor::values::key_hash_checked(instance, item)
+                    {
+                        let error = wrap_set_hash_error(instance, item, error);
+                        instance.release(item);
+                        instance.release(iterator);
+                        return Err(error);
                     }
                     if !push_unique(item)? {
                         instance.release(item);

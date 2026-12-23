@@ -479,7 +479,7 @@ unpack_sequence_surface.py	python	a,b,c,d,e,f	-	-
 compile_single_surface.py	python	a,b,c,d,e	-	-
 format_robustness_surface.py	python	a,b,c,d,e	-	-
 format_specifier_surface.py	python	a,b,c,d	-	-
-enumerate_type_surface.py	python	a,b,c,d,e_probe,f,g	-	-
+enumerate_type_surface.py	python	a,b,c,d,e_probe,f,g,h	-	-
 complex_format_surface.py	python	a,b,c,d,e,f,g,h	-	-
 percent_format_surface.py	python	a,b,c,d,e,f,g	-	-
 int_from_bytes_surface.py	python	a,b,c,d,e,f,g,h,i,j	-	-
@@ -491,4 +491,4 @@ int_protocol_warning.py	python	a,b,c,d,e,f,g,h	-	-
 set_remove_surface.py	python	a,b,c,d,e,f,g,h,i	-	-
 set_argument_surface.py	python	a,b,c,d,e,f,g,h,i,j,k,l,m,n	-	-
 set_constructor_surface.py	python	a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p,q,r,s,t,u	-	-
-set_operation_surface.py	python	a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p,q,r,s,t	-	-
+set_operation_surface.py	python	a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p,q,r,s,t,u,v,w,x,y,z,aa,ab,ac,ad,ae,af	-	-

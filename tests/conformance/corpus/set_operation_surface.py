@@ -9,6 +9,16 @@ class FS(frozenset):
     pass
 
 
+class HashTypeError:
+    def __hash__(self):
+        raise TypeError("boom")
+
+
+class HashBare:
+    def __hash__(self):
+        raise TypeError
+
+
 class Boom(Exception):
     pass
 
@@ -102,3 +112,16 @@ s = (
 )
 
 t = caught(lambda: set().intersection([[]])) == "TypeError|unhashable type: 'list'"
+
+u = caught(lambda: HashTypeError() in set()) == "TypeError|cannot use 'HashTypeError' as a set element (boom)"
+v = caught(lambda: set().add(HashTypeError())) == "TypeError|cannot use 'HashTypeError' as a set element (boom)"
+w = caught(lambda: set([HashTypeError()])) == "TypeError|cannot use 'HashTypeError' as a set element (boom)"
+x = caught(lambda: {HashTypeError()}) == "TypeError|cannot use 'HashTypeError' as a set element (boom)"
+y = caught(lambda: set().intersection([HashTypeError()])) == "TypeError|boom"
+z = caught(lambda: set().intersection_update([HashTypeError()])) == "TypeError|boom"
+aa = caught(lambda: set().union([HashTypeError()])) == "TypeError|cannot use 'HashTypeError' as a set element (boom)"
+ab = caught(lambda: set().difference([HashTypeError()])) == "TypeError|cannot use 'HashTypeError' as a set element (boom)"
+ac = caught(lambda: set().symmetric_difference([HashTypeError()])) == "TypeError|cannot use 'HashTypeError' as a set element (boom)"
+ad = caught(lambda: set().update([HashTypeError()])) == "TypeError|cannot use 'HashTypeError' as a set element (boom)"
+ae = caught(lambda: HashBare() in set()) == "TypeError|cannot use 'HashBare' as a set element ()"
+af = caught(lambda: set().intersection([HashBare()])) == "TypeError|"

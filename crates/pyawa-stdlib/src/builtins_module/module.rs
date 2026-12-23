@@ -3,6 +3,10 @@
 use super::*;
 pub const NAME: &str = "builtins";
 
+/// `enumerate` 的参照文档（3.14.4）。
+const ENUMERATE_DOC: &str = "Return an enumerate object.\n\n  iterable\n    an object supporting iteration\n\nThe enumerate object yields pairs containing a count (from start, which\ndefaults to zero) and a value yielded by the iterable argument.\n\nenumerate is useful for obtaining an indexed list:\n    (0, seq[0]), (1, seq[1]), (2, seq[2]), ...";
+
+
 /// 本模块落地的内建函数名（按名字排序；测试与合约核对用）。
 pub const IMPLEMENTED: &[&str] = &[
     "abs", "all", "any", "ascii", "bin", "bool", "callable", "chr", "dict", "dir", "enumerate", "float", "delattr", "format", "getattr", "hasattr", "hash", "aiter", "anext",
@@ -315,6 +319,8 @@ pub fn build(instance: &Instance) -> NonNull<Header> {
             pyawa_core::enumerate_dunder_new_native as pyawa_core::NativeFn,
         );
         instance.set_type_attribute(enumerate_type, "__new__", own);
+        let doc = instance.new_str(ENUMERATE_DOC);
+        instance.set_type_attribute(enumerate_type, "__doc__", doc);
         // 实例方法放进类型字典 ⇒ `class E(enumerate)` 也能沿 MRO 继承；父类实例的迭代仍走
         // 迭代器专用快路，属性面与子类协议共用同一批原生函数。
         if let Some(namespace) = instance.type_namespace(enumerate_type.cast()) {
