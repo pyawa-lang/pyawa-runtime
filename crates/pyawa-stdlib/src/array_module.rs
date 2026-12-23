@@ -28,10 +28,11 @@
 //! `tolist`／`repr` 按真实元素返回；其余 typecode 的非空 bytes 构造、非 bytes 可迭代构造，以及
 //! `append`／`extend`／`frombytes` 等元素级方法**一律如实报 `NotImplementedError`**或**不登记**
 //! （缺名 = 语义少接线，如实记；类型字典只登记 `__init__`／`__repr__`／`__len__`／`tobytes`／
-//! `tolist`）。空数组仍对所有 typecode 可用。
+//! `tolist`／`__iter__`）。空数组仍对所有 typecode 可用。
 //!
 //! **已知偏差（如实记）**：`typecode`／`itemsize` 是**实例属性**（参照是只读属性 ⇒ 本层可写）；
-//! `'u'` 的 DeprecationWarning 不打（本层无 warnings 通道）；`buffer_info` 等其余方法未登记。
+//! `'u'` 的 DeprecationWarning 不打（本层无 warnings 通道）；`buffer_info` 等其余方法未登记；
+//! `__iter__` 是 `tolist` 快照（非惰性，迭代中修改数组的行为与参照不同）。
 //!
 //! 本模块**不碰平台**（`CX-4`：`pyawa-stdlib/src` 在静态扫描范围内 ⇒ `#![forbid(unsafe_code)]`）。
 
@@ -94,6 +95,7 @@ fn build_array_class(instance: &Instance) -> Result<NonNull<Header>, pyawa_core:
         ("__init__", array_init_native as NativeFn),
         ("__repr__", array_repr_native as NativeFn),
         ("__len__", array_len_native as NativeFn),
+        ("__iter__", array_iter_native as NativeFn),
         ("tobytes", array_tobytes_native as NativeFn),
         ("tolist", array_tolist_native as NativeFn),
     ] {
@@ -283,6 +285,19 @@ fn array_len_native(
         return Err(type_error(instance, "array.__len__ 缺少 self"));
     };
     Ok(instance.new_int(array_count(instance, this) as i64))
+}
+
+/// `iter(array)`：用 `tolist` 的快照造列表迭代器（非惰性边界见模块头）。
+fn array_iter_native(
+    instance: &Instance,
+    bound: Option<NonNull<Header>>,
+    args: &[NonNull<Header>],
+    kwargs: &[(NonNull<Header>, NonNull<Header>)],
+) -> Result<NonNull<Header>, pyawa_core::ExecError> {
+    let list = array_tolist_native(instance, bound, args, kwargs)?;
+    let iterator = instance.iter_object(list)?;
+    instance.release(list);
+    Ok(iterator)
 }
 
 /// `array.tobytes()` ⇒ `b''`（空数组的参照真值 ✓）。

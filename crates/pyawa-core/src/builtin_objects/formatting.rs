@@ -94,9 +94,12 @@ pub(crate) fn format_outcome(
             let message = format!("Cannot specify '{character}' with '{character}'.");
             Err(crate::executor::runtime::raise_builtin(instance, "ValueError", &message))
         }
-        Err(SpecError::GroupingWithLocale(character)) => {
-            let message = format!("Cannot specify '{character}' with 'n'.");
+        Err(SpecError::GroupingWithType(separator, type_code)) => {
+            let message = format!("Cannot specify '{separator}' with '{type_code}'.");
             Err(crate::executor::runtime::raise_builtin(instance, "ValueError", &message))
+        }
+        Err(SpecError::CharFlag(message)) => {
+            Err(crate::executor::runtime::raise_builtin(instance, "ValueError", message))
         }
         Err(SpecError::ComplexZeroPadding) => Err(crate::executor::runtime::raise_builtin(
             instance,

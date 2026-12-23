@@ -260,17 +260,10 @@ impl Instance {
                 "maketrans",
                 crate::builtin::bytes::bytes_maketrans_native as crate::NativeFn,
             ),
-            // **`int.from_bytes`**（第 722 轮 ✓）：`Lib/ipaddress.py` **导入期**就要它 ✓
-            // 类型级静态用法（无接收者 ✓），与 `maketrans` 同路 ✓。
             (
                 self.hot_type(HotId::Int).expect("int 已登记"),
                 "__new__",
                 crate::builtin::int::int_dunder_new_native as crate::NativeFn,
-            ),
-            (
-                self.hot_type(HotId::Int).expect("int 已登记"),
-                "from_bytes",
-                crate::builtin::int::int_from_bytes_native as crate::NativeFn,
             ),
             // **`bool.from_bytes`** ✓（round 47）：参照返回 **`bool` 单例**（`int.from_bytes` 的
             // int 结果再取真值）—— `test_bool.test_from_bytes` 用 `assertIs` 钉住 ✓。
@@ -282,7 +275,7 @@ impl Instance {
             (
                 self.hot_type(HotId::Bool).expect("bool 已登记"),
                 "from_bytes",
-                crate::builtin::int::bool_from_bytes_native as crate::NativeFn,
+                crate::builtin::int_from_bytes::bool_from_bytes_native as crate::NativeFn,
             ),
             // **`int.bit_length` 描述符**（第 406 轮 ✓）：`_pydecimal.py:5648` 导入期
             // `_nbits = int.bit_length` ✓（描述符语义：接收者是第一个实参 ✓）。
@@ -291,6 +284,8 @@ impl Instance {
                 "bit_length",
                 crate::builtin::int::int_bit_length_descriptor as crate::NativeFn,
             ),
+            (int_type, "is_integer", crate::builtin::int::int_is_integer_native as crate::NativeFn),
+            (int_type, "as_integer_ratio", crate::builtin::int::int_as_integer_ratio_native as crate::NativeFn),
             (self.hot_type(HotId::Int).expect("int 已登记"), "__int__", crate::builtin::int::int_index_native as crate::NativeFn), (self.hot_type(HotId::Int).expect("int 已登记"), "__index__", crate::builtin::int::int_index_native as crate::NativeFn),
             // **`float.hex` 描述符**：`test_float` 导入期 `toHex = float.hex`。
             (
@@ -494,17 +489,12 @@ impl Instance {
             ));
             self.set_type_attribute(ty, name, native.into_raw().cast::<Header>());
         }
-        // **`float.fromhex`／`float.from_number` 是类方法**（round 25）：必须拿到调用方
+        // **`float.fromhex`／`from_number` 与 `int.from_bytes` 是类方法**：必须拿到调用方
         // 的类（子类构造走完整 `__new__`／`__init__` 协议），所以包成 `classmethod`。
-        for (name, function) in [
-            (
-                "fromhex",
-                crate::builtin::float::float_fromhex_native as crate::NativeFn,
-            ),
-            (
-                "from_number",
-                crate::builtin::float::float_from_number_native as crate::NativeFn,
-            ),
+        for (owner, name, function) in [
+            (float_type, "fromhex", crate::builtin::float::float_fromhex_native as crate::NativeFn),
+            (float_type, "from_number", crate::builtin::float::float_from_number_native as crate::NativeFn),
+            (int_type, "from_bytes", crate::builtin::int_from_bytes::int_from_bytes_native as crate::NativeFn),
         ] {
             let native = self.alloc(BuiltinFunctionObject::new(
                 builtin_function_type,
@@ -514,7 +504,7 @@ impl Instance {
             let native_header = native.into_raw().cast::<Header>();
             let classmethod = crate::builtin_objects::new_classmethod(self, native_header);
             self.release(native_header);
-            self.set_type_attribute(float_type, name, classmethod);
+            self.set_type_attribute(owner, name, classmethod);
         }
         // **不可哈希容器的 `__hash__ = None`**（round 213）：`collections.abc.Hashable` 的
         // `_check_methods` 要求 `C.__dict__["__hash__"] **is None**`（不是"有这个名字" ✓）

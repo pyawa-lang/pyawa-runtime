@@ -4,6 +4,49 @@
 
 use super::*;
 
+/// 整数的 `ndigits < 0` 舍入（半偶，任意精度）；`ndigits` 为 None 或非负时原值返回。
+fn round_integer_native(
+    instance: &Instance,
+    integer: pyawa_core::bigint::IntValue,
+    digits: Option<BigInt>,
+) -> Result<NonNull<Header>, ExecError> {
+    let value = integer.to_bigint();
+    let Some(digits) = digits else {
+        return Ok(instance.new_int_value(integer));
+    };
+    if digits.signum() >= 0 {
+        return Ok(instance.new_int_value(integer));
+    }
+    let scale = digits.abs();
+    let Some(scale) = scale.to_i64() else {
+        return Ok(instance.new_int_value(pyawa_core::bigint::IntValue::Small(0)));
+    };
+    let digit_count = value.abs().to_decimal().len() as i64;
+    if scale > digit_count {
+        return Ok(instance.new_int_value(pyawa_core::bigint::IntValue::Small(0)));
+    }
+    let Some(exponent) = u32::try_from(scale).ok() else {
+        return Ok(instance.new_int_value(pyawa_core::bigint::IntValue::Small(0)));
+    };
+    let unit = BigInt::from_u64(10).pow_u32(exponent);
+    let (quotient, remainder) = value.divmod_floor(&unit).expect("unit 非零");
+    let half = unit.shr(1);
+    let rounded = match remainder.cmp(&half) {
+        core::cmp::Ordering::Less => quotient,
+        core::cmp::Ordering::Greater => quotient.add(&BigInt::from_u64(1)),
+        core::cmp::Ordering::Equal => {
+            if quotient.bit_and(&BigInt::from_u64(1)).is_zero() {
+                quotient
+            } else {
+                quotient.add(&BigInt::from_u64(1))
+            }
+        }
+    };
+    Ok(instance.new_int_value(
+        pyawa_core::bigint::IntValue::from_big(rounded.mul(&unit)),
+    ))
+}
+
 pub(crate) fn round_native(
     instance: &Instance,
     _bound: Option<NonNull<Header>>,
@@ -53,7 +96,7 @@ pub(crate) fn round_native(
         },
     };
     if let Some(integer) = instance.int_of(args[0]) {
-        return Ok(instance.new_int_value(integer));
+        return round_integer_native(instance, integer, digits);
     }
     let Some(number) = instance.float_value(args[0]) else {
         if let Some(method) = instance.attribute_optional_of(args[0], "__round__")? {

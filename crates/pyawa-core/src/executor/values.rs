@@ -91,12 +91,15 @@ pub(crate) fn values_equal_at(
             _ => false,
         });
     }
+    if let Some(ordering) = mixed_float_ordering(instance, left, right) {
+        return Ok(ordering == Some(core::cmp::Ordering::Equal));
+    }
     let (left_number, right_number) = (
         numeric_payload(instance, left),
         numeric_payload(instance, right),
     );
     if let (Some(a), Some(b)) = (left_number, right_number) {
-        // *临时*：整数与浮点比时按 f64 走（超大整数与浮点混用时会有精度话题，随协议槽位收口）
+        // 其余数值按 f64 比（混合 int/float 已在上面精确处理）。
         return Ok(a == b);
     }
     // **`bytes`／`bytearray`（含子类）按字节内容相等** ✓（round 100）：参照 `bytearray(b"ab") ==
@@ -744,6 +747,31 @@ pub(crate) fn is_iterator_type(instance: &Instance, ty: NonNull<TypeObject>) -> 
 /// **A-0**：内部容器递归超过 `recursion_limit` ⇒ `Err(RecursionError)`（可捕获；不再让原生栈
 /// 溢出 abort）。调用方**必须**传播这个错误，**禁止**当成 `false` 吞掉（否则环状容器会"静默不等"）。
 #[inline]
+/// 任一操作数是 float 时的精确排序：`None` 表示不是 float 比较，`Some(None)` 表示 NaN。
+pub(crate) fn mixed_float_ordering(
+    instance: &Instance,
+    left: NonNull<Header>,
+    right: NonNull<Header>,
+) -> Option<Option<core::cmp::Ordering>> {
+    let left_float = instance.float_value(left);
+    let right_float = instance.float_value(right);
+    if let (Some(float), Some(integer)) = (left_float, instance.int_of(right)) {
+        return Some(
+            integer
+                .to_bigint()
+                .cmp_f64(float)
+                .map(|ordering| ordering.reverse()),
+        );
+    }
+    if let (Some(integer), Some(float)) = (instance.int_of(left), right_float) {
+        return Some(integer.to_bigint().cmp_f64(float));
+    }
+    match (left_float, right_float) {
+        (Some(a), Some(b)) => Some(a.partial_cmp(&b)),
+        _ => None,
+    }
+}
+
 pub fn values_equal_public(
     instance: &Instance,
     left: NonNull<Header>,

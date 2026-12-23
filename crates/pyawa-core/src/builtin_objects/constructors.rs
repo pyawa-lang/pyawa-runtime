@@ -492,11 +492,12 @@ pub fn is_default_new(instance: &Instance, found: NonNull<Header>) -> bool {
     // SAFETY: 类型身份刚确认 ⇒ `BuiltinFunctionObject` 载荷。
     let native = unsafe { &*found.as_ptr().cast::<BuiltinFunctionObject>() };
     let handler = native.function();
-    let defaults: [NativeFn; 9] = [
+    let defaults: [NativeFn; 10] = [
         crate::builtin::object::object_new_native as NativeFn,
         type_new_native as NativeFn,
         str_dunder_new as NativeFn,
         int_dunder_new as NativeFn,
+        crate::builtin::int::int_dunder_new_native as NativeFn,
         float_dunder_new as NativeFn,
         bytes_dunder_new as NativeFn,
         list_dunder_new as NativeFn,

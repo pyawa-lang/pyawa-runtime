@@ -304,22 +304,22 @@ pub fn arithmetic_public(
                 _ => wide_left.bit_xor(&wide_right),
             },
             "<<" | ">>" => {
-                // 位移量：负数 ⇒ `ValueError`（实测 `negative shift count`）
+                // 负位移量（含装不下 i64 的巨负）⇒ ValueError；0 << 任何非负位移量都是 0。
+                if wide_right.signum() < 0 {
+                    return Err(instance.raise_builtin_error("ValueError", "negative shift count"));
+                }
+                if symbol == "<<" && wide_left.is_zero() {
+                    return Ok(instance.new_int_value(IntValue::Small(0)));
+                }
                 let Some(count) = b.to_i64() else {
-                    // 装不下 `i64` 的位移量：`<<` 一律超出实现上限 ⇒ `MemoryError`（实测同款）；
-                    // `>>` 一定超过位宽 ⇒ 正数 0、负数 -1（`shr` 自己处理）
                     if symbol == "<<" {
                         return Err(instance.raise_builtin_error("MemoryError", ""));
                     }
                     return Ok(instance.new_int_value(IntValue::from_big(wide_left.shr(u64::MAX))));
                 };
-                if count < 0 {
-                    return Err(instance.raise_builtin_error("ValueError", "negative shift count"));
-                }
                 let count = count as u64;
                 if symbol == "<<" {
                     let Some(shifted) = wide_left.shl(count) else {
-                        // 实测：`1 << 2**62` ⇒ `MemoryError`（消息为空）
                         return Err(instance.raise_builtin_error("MemoryError", ""));
                     };
                     shifted
