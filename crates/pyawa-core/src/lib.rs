@@ -47,6 +47,21 @@ pub use builtin_objects::{
 };
 pub use builtin::function::function_descriptor_get;
 pub use builtin_objects::weakref_dunder_new;
+pub use builtin_objects::proxy_create;
+pub use builtin_objects::proxy_dunder_delattr;
+pub use builtin_objects::proxy_dunder_rmatmul;
+pub use builtin_objects::proxy_dunder_next;
+pub use builtin_objects::proxy_dunder_ne;
+pub use builtin_objects::proxy_dunder_matmul;
+pub use builtin_objects::proxy_dunder_iter;
+pub use builtin_objects::proxy_dunder_imatmul;
+pub use builtin_objects::proxy_dunder_ifloordiv;
+pub use builtin_objects::proxy_dunder_floordiv;
+pub use builtin_objects::proxy_dunder_eq;
+pub use builtin_objects::proxy_dunder_dir;
+pub use builtin_objects::proxy_dunder_bytes;
+pub use builtin_objects::proxy_dunder_setattr;
+pub use builtin_objects::proxy_target;
 /// **Unicode 大小写映射**（`tools/gen_unicode.py` 生成；`P3-42` round 44）。
 pub mod unicode_case;
 pub mod unicode_printable;

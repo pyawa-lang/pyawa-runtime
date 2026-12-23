@@ -87,7 +87,6 @@ fn radix_argument(
         )),
     }
 }
-
 pub(crate) fn radix_native(
     instance: &Instance,
     name: &str,
@@ -179,7 +178,6 @@ pub(crate) fn anext_native(
     instance.release(method);
     outcome
 }
-
 pub(crate) fn callable_native(
     instance: &Instance,
     _bound: Option<NonNull<Header>>,
@@ -244,7 +242,6 @@ pub(crate) fn isinstance_abc_fast(
     instance.isinstance_cache_put(key, matched);
     Ok(Some(matched))
 }
-
 pub(crate) fn isinstance_native(
     instance: &Instance,
     _bound: Option<NonNull<Header>>,
@@ -253,13 +250,25 @@ pub(crate) fn isinstance_native(
 ) -> Result<NonNull<Header>, ExecError> {
     need_args(instance, "isinstance", args, 2)?;
     let subject = args[0];
+    if let Some(Some(target)) = pyawa_core::proxy_target(instance, subject) {
+        if let Some(matched) = isinstance_abc_fast(instance, subject, args[1])? {
+            return Ok(instance.new_bool(matched));
+        }
+        if type_matches(instance, subject, args[1], "isinstance")? {
+            return Ok(instance.new_bool(true));
+        }
+        if let Some(matched) = isinstance_abc_fast(instance, target, args[1])? {
+            return Ok(instance.new_bool(matched));
+        }
+        let matches = type_matches(instance, target, args[1], "isinstance")?;
+        return Ok(instance.new_bool(matches));
+    }
     if let Some(matched) = isinstance_abc_fast(instance, subject, args[1])? {
         return Ok(instance.new_bool(matched));
     }
     let matches = type_matches(instance, subject, args[1], "isinstance")?;
     Ok(instance.new_bool(matches))
 }
-
 /// `issubclass(T, U)`：`bool` 是 `int` 的子类，反向不是。
 ///
 /// 实测：`issubclass(1, int)` ⇒ `issubclass() arg 1 must be a class`。
@@ -786,4 +795,3 @@ pub(crate) fn iter_native(
     }
     instance.iter_object(args[0])
 }
-

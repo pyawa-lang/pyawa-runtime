@@ -502,3 +502,4 @@ object_reduce_surface.py	python	a,b,c,d,e,f,g,h,i	-	-
 method_equality_surface.py	python	a,b,c,d	-	-
 functiontype_surface.py	python	a,b,c	-	-
 dict_constructor_surface.py	python	a,b	-	-
+weakref_proxy_surface.py	python	a,b,c,d,e,f,g,h,i,j,k,l,m	-	-
