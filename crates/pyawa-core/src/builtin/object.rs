@@ -11,6 +11,7 @@ use core::ptr::NonNull;
 use crate::header::Header;
 use crate::instance::Instance;
 use crate::builtin_objects::container_receiver;
+use crate::builtin_objects::MethodObject;
 
 /// `object.__subclasshook__(cls, subclass)` ✓（第 722 轮）：参照里默认返回 **`NotImplemented`** ✓
 /// —— `Lib/_py_abc.py:123` 的 `ok = cls.__subclasshook__(subclass)` 正读它 ✗（先前 `object` 上
@@ -130,6 +131,58 @@ pub fn object_ne_native(
     };
     let equal = crate::executor::protocol::equality_public(instance, left, *right)?;
     Ok(instance.new_bool(!equal))
+}
+
+/// bound method 的 `(function, self)` 相等性：两侧都是 method 才判，否则 `None`。
+fn method_pair_equal(
+    instance: &Instance,
+    left: NonNull<Header>,
+    right: NonNull<Header>,
+) -> Option<bool> {
+    let method_type = instance.hot_type(HotId::Method)?;
+    if !instance.is_subtype(instance.type_of(left), method_type)
+        || !instance.is_subtype(instance.type_of(right), method_type)
+    {
+        return None;
+    }
+    // SAFETY: 上面已确认两侧都是 method（或其子类）。
+    let a = unsafe { &*left.as_ptr().cast::<MethodObject>() };
+    let b = unsafe { &*right.as_ptr().cast::<MethodObject>() };
+    Some(a.function() == b.function() && a.this() == b.this())
+}
+
+/// `method.__eq__`：比较绑定的函数与 `self`（参照语义）。
+pub fn method_eq_native(
+    instance: &Instance,
+    bound: Option<NonNull<Header>>,
+    args: &[NonNull<Header>],
+    _kwargs: &[(NonNull<Header>, NonNull<Header>)],
+) -> Result<NonNull<Header>, crate::ExecError> {
+    let (receiver, rest) = container_receiver(bound, args);
+    let (Some(left), Some(right)) = (receiver, rest.first()) else {
+        return Err(instance.raise_builtin_error("TypeError", "__eq__ expected 2 arguments"));
+    };
+    match method_pair_equal(instance, left, *right) {
+        Some(equal) => Ok(instance.new_bool(equal)),
+        None => Ok(instance.retain(instance.not_implemented())),
+    }
+}
+
+/// `method.__ne__`：`method.__eq__` 的取反。
+pub fn method_ne_native(
+    instance: &Instance,
+    bound: Option<NonNull<Header>>,
+    args: &[NonNull<Header>],
+    _kwargs: &[(NonNull<Header>, NonNull<Header>)],
+) -> Result<NonNull<Header>, crate::ExecError> {
+    let (receiver, rest) = container_receiver(bound, args);
+    let (Some(left), Some(right)) = (receiver, rest.first()) else {
+        return Err(instance.raise_builtin_error("TypeError", "__ne__ expected 2 arguments"));
+    };
+    match method_pair_equal(instance, left, *right) {
+        Some(equal) => Ok(instance.new_bool(!equal)),
+        None => Ok(instance.retain(instance.not_implemented())),
+    }
 }
 
 /// `object.__repr__(self)`：本层已有的默认 repr（`object_repr`）。
