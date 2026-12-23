@@ -310,6 +310,12 @@ pub fn build(instance: &Instance) -> NonNull<Header> {
         instance.set_type_attribute(complex_type, "__format__", format_method);
     }
 
+    // function 类型也可构造：`types.FunctionType(...)` 给 annotationlib 重建注解函数。
+    if let Some(function_type) = instance.type_named("function") {
+        let own = make_native(instance, "__new__", pyawa_core::function_dunder_new_native as pyawa_core::NativeFn);
+        instance.set_type_attribute(function_type, "__new__", own);
+    }
+
     // **`enumerate.__new__`**（round 51）：类型化后的构造入口（接收 class ＋ 关键字）——
     // 关键字通道只有 `__new__` 有；`new` 槽只留作无法接收关键字的兜底。
     if let Some(enumerate_type) = instance.type_named("enumerate") {
