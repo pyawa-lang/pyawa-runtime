@@ -1,6 +1,48 @@
 // SPDX-FileCopyrightText: 2026 hyhpdyr
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use super::*;
+/// set/frozenset 的 reduce 形状：`(类型, (元素列表,), 实例字典或 None)`（参照实测）。
+pub(crate) fn set_reduce_native(
+    instance: &Instance,
+    bound: Option<NonNull<Header>>,
+    _args: &[NonNull<Header>],
+    _kwargs: &[(NonNull<Header>, NonNull<Header>)],
+) -> Result<NonNull<Header>, ExecError> {
+    let set = bound_set(instance, bound)?;
+    let mut items: Vec<NonNull<Header>> = Vec::new();
+    for item in instance.set_items(set).unwrap_or_default() {
+        items.push(instance.retain(item));
+    }
+    let items = instance.new_list(items);
+    let args = instance.new_tuple(vec![items]);
+    let class = instance.retain(instance.type_of(set).cast::<Header>());
+    let state = match crate::builtin::object::object_getstate_native(instance, Some(set), &[], &[]) {
+        Ok(state) => state,
+        Err(error) => {
+            instance.release(args);
+            instance.release(class);
+            return Err(error);
+        }
+    };
+    let state = if instance.dict_entries(state).is_some_and(|entries| entries.is_empty()) {
+        instance.release(state);
+        instance.new_none()
+    } else {
+        state
+    };
+    Ok(instance.new_tuple(vec![class, args, state]))
+}
+
+/// `__reduce_ex__(protocol)`：set 的协议结果不随 protocol 变化（参照 3/4 同为 3 元组）。
+pub(crate) fn set_reduce_ex_native(
+    instance: &Instance,
+    bound: Option<NonNull<Header>>,
+    _args: &[NonNull<Header>],
+    _kwargs: &[(NonNull<Header>, NonNull<Header>)],
+) -> Result<NonNull<Header>, ExecError> {
+    set_reduce_native(instance, bound, &[], &[])
+}
+
 /// `set` 的 `__init__` 解析到 `object.__init__`（或其自身没有自定义 `__init__`）时为真。
 pub(crate) fn set_init_is_default(
     instance: &Instance,
