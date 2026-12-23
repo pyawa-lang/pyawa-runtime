@@ -6,7 +6,7 @@
 //! 参照对 `open(os.devnull, "w")` 不会对设备做 `CREATE_ALWAYS`／`TRUNCATE_EXISTING`。
 //! 这里只判定名字；是否走设备打开由 `fs_open` 决定。
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// 路径最后一段是否是 Windows 保留设备名（允许带扩展名）。
 pub(super) fn is_windows_device_name(path: &Path) -> bool {
@@ -28,6 +28,19 @@ pub(super) fn is_windows_device_name(path: &Path) -> bool {
         && matches!(bytes[3], b'1'..=b'9')
 }
 
+/// 把已解析的绝对路径还原成 Windows 设备路径（`\\.\NUL`）。
+///
+/// `open(os.devnull)` 的相对名 `nul` 在 chroot 解析后变成 `C:\...\nul`；
+/// 该绝对路径在部分 Windows 版本上被当作普通文件，设备语义必须显式用
+/// `\\.\` 命名空间保留。
+pub(super) fn windows_device_path(path: &Path) -> Option<PathBuf> {
+    if !is_windows_device_name(path) {
+        return None;
+    }
+    let name = path.file_name()?.to_str()?;
+    Some(PathBuf::from(format!(r"\\.\{}", name)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -41,5 +54,18 @@ mod tests {
         for name in ["null", "COM0", "COM10", "nul_list.txt", "aux_file"] {
             assert!(!is_windows_device_name(Path::new(name)), "{name}");
         }
+    }
+
+    #[test]
+    fn maps_absolute_device_paths_to_device_namespace() {
+        assert_eq!(
+            windows_device_path(Path::new(r"C:\work\nul")),
+            Some(PathBuf::from(r"\\.\nul"))
+        );
+        assert_eq!(
+            windows_device_path(Path::new(r"C:\work\COM1")),
+            Some(PathBuf::from(r"\\.\COM1"))
+        );
+        assert_eq!(windows_device_path(Path::new(r"C:\work\null")), None);
     }
 }

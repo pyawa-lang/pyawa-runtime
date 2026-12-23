@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 hyhpdyr
 // SPDX-License-Identifier: MIT OR Apache-2.0
-use super::device::is_windows_device_name;
+use super::device::{is_windows_device_name, windows_device_path};
 use super::*;
 pub(crate) const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
 /// `FILE_FLAG_OPEN_REPARSE_POINT`（Win32 `0x0020_0000`）：打开**链接自身**（`lutime` 用）。
@@ -411,7 +411,8 @@ pub(crate) extern "C" fn fs_open(
             return CapStatus::Machine;
         }
     };
-    let is_device = is_windows_device_name(&path);
+    let device_path = windows_device_path(&path);
+    let is_device = device_path.is_some();
     let mut options = std::fs::OpenOptions::new();
     let access = flags & 3;
     let read = access == open_flag::RDONLY || access == open_flag::RDWR;
@@ -432,7 +433,7 @@ pub(crate) extern "C" fn fs_open(
         // 打开**目录**句柄必需（`listdir` 的 ABI 收目录句柄；见模块文档第 2 条）。
         options.custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
     }
-    match options.open(&path) {
+    match options.open(device_path.as_deref().unwrap_or(&path)) {
         Ok(file) => {
             // SAFETY: provider 状态由 `vtable()` 的 `state` 给出，且比 vtable 活得久。
             let provider = unsafe { &*(state as *const WindowsFs) };
