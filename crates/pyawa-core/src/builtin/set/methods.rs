@@ -190,14 +190,17 @@ pub(crate) fn set_contains(
             instance.current_site()
         );
     }
-    if let Some(hash) = crate::executor::values::key_hash(instance, item) {
-        object.ensure_index(|candidate| crate::executor::values::key_hash(instance, candidate));
-        for existing in object.candidates(hash) {
-            if crate::executor::values::values_equal_public(instance, existing, item)? {
-                return Ok(Some(existing));
+    match crate::executor::values::key_hash_checked(instance, item)? {
+        Some(hash) => {
+            object.ensure_index(|candidate| crate::executor::values::key_hash(instance, candidate));
+            for existing in object.candidates(hash) {
+                if crate::executor::values::values_equal_public(instance, existing, item)? {
+                    return Ok(Some(existing));
+                }
             }
+            return Ok(None);
         }
-        return Ok(None);
+        None => {}
     }
     check_set_element(instance, item, true)?;
     Ok(object
@@ -208,7 +211,8 @@ pub(crate) fn set_contains(
 }
 
 /// **往集合里加一项**（round 70）：已存在 ⇒ 归还这份引用并给 `Ok(false)` ✓；
-/// 不存在 ⇒ **转移**这份引用并给 `Ok(true)` ✓。可哈希走索引 ✓、不可哈希退回线性 ✓；
+/// 不存在 ⇒ **转移**这份引用并给 `Ok(true)` ✓。可哈希走索引 ✓；不可哈希（含 set）报
+/// `TypeError`（round 59，构造器／字面量也走这里）；错误路径一律归还这份引用 ✓；
 /// **用户 `__eq__` 仍生效** ✓（`test_numeric_tower.test_hash_normalization` 的 HalibutProxy ✓）。
 pub(crate) fn set_insert(
     instance: &Instance,
@@ -225,12 +229,44 @@ pub(crate) fn set_insert(
         }
         crate::executor::values::values_equal_public(instance, candidate, item)
     };
-    if let Some(hash) = crate::executor::values::key_hash(instance, item) {
-        object.ensure_index(|candidate| crate::executor::values::key_hash(instance, candidate));
-        for existing in object.candidates(hash) {
+    match crate::executor::values::key_hash_checked(instance, item) {
+        Ok(Some(hash)) => {
+            object.ensure_index(|candidate| crate::executor::values::key_hash(instance, candidate));
+            for existing in object.candidates(hash) {
+                match same(existing) {
+                    Ok(true) => {
+                        // SAFETY: 这份引用由调用方交来（转移语义），这里不存 ⇒ 归还 ✓。
+                        unsafe { instance.release_object(item.as_ptr()) };
+                        return Ok(false);
+                    }
+                    Ok(false) => {}
+                    Err(error) => {
+                        // SAFETY: 同上。
+                        unsafe { instance.release_object(item.as_ptr()) };
+                        return Err(error);
+                    }
+                }
+            }
+            object.insert_hashed(item, hash);
+            return Ok(true);
+        }
+        Ok(None) => {}
+        Err(error) => {
+            // SAFETY: 这份引用由调用方交来（转移语义），错误路径要归还。
+            unsafe { instance.release_object(item.as_ptr()) };
+            return Err(error);
+        }
+    }
+    if let Err(error) = check_set_element(instance, item, false) {
+        // SAFETY: 这份引用由调用方交来（转移语义），错误路径要归还。
+        unsafe { instance.release_object(item.as_ptr()) };
+        return Err(error);
+    }
+    for position in 0..object.len() {
+        if let Some(existing) = object.item(position) {
             match same(existing) {
                 Ok(true) => {
-                    // SAFETY: 这份引用由调用方交来（转移语义），这里不存 ⇒ 归还 ✓。
+                    // SAFETY: 同上。
                     unsafe { instance.release_object(item.as_ptr()) };
                     return Ok(false);
                 }
@@ -240,17 +276,6 @@ pub(crate) fn set_insert(
                     unsafe { instance.release_object(item.as_ptr()) };
                     return Err(error);
                 }
-            }
-        }
-        object.insert_hashed(item, hash);
-        return Ok(true);
-    }
-    for position in 0..object.len() {
-        if let Some(existing) = object.item(position) {
-            if same(existing)? {
-                // SAFETY: 同上。
-                unsafe { instance.release_object(item.as_ptr()) };
-                return Ok(false);
             }
         }
     }
@@ -271,7 +296,6 @@ pub(crate) fn set_add_native(
             "set.add() takes exactly one argument (0 given)",
         ));
     };
-    check_set_element(instance, *item, false)?;
     // **哈希索引插入**（round 70）：`set_insert` 自己查重 ✓（转移语义 ⇒ 先 retain ✓）。
     let owned = instance.retain(*item);
     set_insert(instance, set, owned)?;
@@ -477,9 +501,21 @@ pub unsafe fn set_new(
                 }
             };
             loop {
-                match instance.advance_iterator(iterator)? {
-                    Some(item) => items.push(item),
-                    None => break,
+                match instance.advance_iterator(iterator) {
+                    Ok(Some(item)) => items.push(item),
+                    Ok(None) => break,
+                    Err(error) => {
+                        // 错误路径：归还已收集的元素、迭代器与已分配的空 set。
+                        for item in items {
+                            // SAFETY: 这些是 advance_iterator 交出的新引用。
+                            unsafe { instance.release_object(item.as_ptr()) };
+                        }
+                        unsafe {
+                            instance.release_object(iterator.as_ptr());
+                            instance.release_object(empty.as_ptr());
+                        }
+                        return Err(error);
+                    }
                 }
             }
             unsafe { instance.release_object(iterator.as_ptr()) };
@@ -487,13 +523,24 @@ pub unsafe fn set_new(
     }
     // **去重靠 `set_insert`** ✓（与 `set.add` **同一处** ✓；哈希索引增量维护 ✓ ——
     // 先前用 `set_insert_raw`（作废索引）⇒ 每次插入后重建 O(n) ⇒ O(n²) ✗）。
-    for item in items {
+    let mut iter = items.into_iter();
+    while let Some(item) = iter.next() {
         let owned = if borrowed {
             instance.retain(item)
         } else {
             item
         };
-        set_insert(instance, empty, owned)?;
+        if let Err(error) = set_insert(instance, empty, owned) {
+            if !borrowed {
+                for remaining in iter {
+                    // SAFETY: 迭代器交出的元素是本次持有的新引用。
+                    unsafe { instance.release_object(remaining.as_ptr()) };
+                }
+            }
+            // SAFETY: `empty` 尚未交给调用方。
+            unsafe { instance.release_object(empty.as_ptr()) };
+            return Err(error);
+        }
     }
     Ok(empty)
 }
