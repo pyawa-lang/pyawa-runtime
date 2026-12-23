@@ -226,12 +226,12 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 >   语法错 **0** ✓；未实现 **96** ✗／运行期错 **271** ✗（其中 **~89 为断言失败＝真语义差异** ✗）／超时 **12** ✗
 >   （`test_dict`／`test_set`／`test_sort` 等基础测试超时 ⇒ **疑似 hang**，待单独钉 ✗）。
 > - **保证层（语义零差异）**：**单线程** ＋ 纯 Python 源 ＋ 只用**已声明的 C 模块面** ⇒ 以 `MS-13` 的语料为准
->   （现 **472** 例，含 `Lib/` 215（其中 `Lib/test/` 50）＋自建 257；来源列格式 A 见 `tests/conformance/corpus/manifest.tsv`）＋ `MS-19` 的在册差异（现 **9** 条：`DIV-1`／`DIV-2`／`DIV-8`／`DIV-10`…`DIV-15`）。
+>   （现 **473** 例，含 `Lib/` 215（其中 `Lib/test/` 50）＋自建 258；来源列格式 A 见 `tests/conformance/corpus/manifest.tsv`）＋ `MS-19` 的在册差异（现 **9** 条：`DIV-1`／`DIV-2`／`DIV-8`／`DIV-10`…`DIV-15`）。
 > - **已兼容面（当前实况）**：`Lib/` **逐字节同步 804** 个文件（`--check` 全一致 ✓；判据① 的分母仍是上游顶层 **628**）；
 >   可 import 比例 **508/628（80.9%）** ⇒ **判据① 已达标** ✓（阈值 421／67%；复核用
 >   `tools/lib_import_ratio.py`——该仪器**单次读数有 ±1 噪声**，判涨跌要多跑取众数 ✓）；C ABI `AB-1`…`AB-64` 可用；C 模块面按 `CM-14` 的 fan-in 增长，
 >   未提供的走 `CM-6`（`ImportError`，如实）。**能力层**已正式化（M5）：`T-CP-*` 13/13、两 provider 写法不变、体量阻塞阈值已拍板
->   （`DESIGN.md` §9 的 M5 小节）。**兼容性验收**已达成（M6）：`MS-14` 报告 472/472、新差异 0；`MS-19` 补充（合法 Python 被拒）已消除
+>   （`DESIGN.md` §9 的 M5 小节）。**兼容性验收**已达成（M6）：`MS-14` 报告 473/473、新差异 0；`MS-19` 补充（合法 Python 被拒）已消除
 >   （`Lib/test` 语法错 0／可编译 100%，surrogate epic `P3-38` 收口）。
 > - **未兼容面（明确不承诺）**：**多线程程序的语义**（含 GIL 原子性／线程调度；`threading` **允许跑**）·
 >   **C 扩展加载** · free-threading · `.pyc`／`.pyac` 跨实现（自有格式）· `_interpreters` ·
@@ -312,6 +312,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 > - **修订**：2026-12-23 —— 补 enumerate 类型化／子类与 range、大整数 pickle、reversed 参数面语料 1 条；语料 **470**（自建 **255**＋`Lib/` 215，含 `Lib/test/` 50）；在册差异 9 条。
 > - **修订**：2026-12-23 —— 补 complex.__format__、`z` 负零强制、显式 fill 前导 0 与 surrogate 快路径语料 1 条；语料 **471**（自建 **256**＋`Lib/` 215，含 `Lib/test/` 50）；在册差异 9 条。
 > - **修订**：2026-12-23 —— 补 bytes/bytearray `%`、字符串 `%` 整数精度／大整数进制与 Unicode repr 可打印性语料 1 条；语料 **472**（自建 **257**＋`Lib/` 215，含 `Lib/test/` 50）；在册差异 9 条。
+> - **修订**：2026-12-23 —— 补 int base 0／关键字／`__index__`、`from_bytes` 子类与 bytes 协议、`is_integer`／`as_integer_ratio`、负 ndigits 舍入、移位边界、整数格式分组／`c` 校验、精确 int↔float 比较与 array 迭代语料 1 条；语料 **473**（自建 **258**＋`Lib/` 215，含 `Lib/test/` 50）；在册差异 9 条。
 
 ---
 

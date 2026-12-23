@@ -56,7 +56,7 @@ fn complex_component(value: f64, sign: Option<char>, spec: &Spec) -> Result<Stri
         None => complex_repr_component(value, &part, spec.alternate),
         Some('n') => {
             if let Some(separator) = spec.grouping.or(spec.grouping_fraction) {
-                return Err(SpecError::GroupingWithLocale(separator));
+                return Err(SpecError::GroupingWithType(separator, 'n'));
             }
             part.ty = Some('g');
             format_float(value, &part)

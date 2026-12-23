@@ -58,4 +58,5 @@ mod tests {
     }
 }
 mod integer;
+mod float_cmp;
 pub use integer::*;

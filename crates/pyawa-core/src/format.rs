@@ -97,8 +97,10 @@ pub enum SpecError {
     MixedGrouping,
     /// **同一分组符重复**（round 50）：参照报 `Cannot specify '{c}' with '{c}'.`。
     DuplicateGrouping(char),
-    /// 浮点 `n` 类型不允许分组（消息带具体分组符）。
-    GroupingWithLocale(char),
+    /// 分组符不允许用于该类型（分隔符、类型码；round 54）。
+    GroupingWithType(char, char),
+    /// `c` 码不允许的符号／`#`（消息原文；round 54）。
+    CharFlag(&'static str),
     /// complex 不允许零填充（`format_outcome` 给出参照实测消息）。
     ComplexZeroPadding,
     /// complex 不允许 `=` 对齐（`format_outcome` 给出参照实测消息）。
@@ -458,6 +460,21 @@ pub fn format_big_int(
         }
         _ => {}
     }
+    // 分组符按类型校验（round 54；参照口径：`,` 只允许十进制，`_` 还允许二／八／十六进制；
+    // `n`／`c`／`s` 与其他类型一律拒绝；分组错误先于类型码／精度／`z`）。
+    if let Some(separator) = spec.grouping.or(spec.grouping_fraction) {
+        let allowed = match spec.ty {
+            None | Some('d') => true,
+            Some('b') | Some('o') | Some('x') | Some('X') => separator == '_',
+            _ => false,
+        };
+        if !allowed {
+            return Err(SpecError::GroupingWithType(
+                separator,
+                spec.ty.unwrap_or('?'),
+            ));
+        }
+    }
     // 无效类型码优先于精度／`z`；合法整数类型再拒绝精度与 `z`（round 52，参照实测）。
     if let Some(code) = spec.ty {
         if !matches!(code, 'd' | 'n' | 'b' | 'o' | 'x' | 'X' | 'c') {
@@ -497,6 +514,16 @@ pub fn format_big_int(
             if spec.alternate { "0X".to_owned() } else { String::new() },
         ),
         Some('c') => {
+            if spec.sign.is_some() {
+                return Err(SpecError::CharFlag(
+                    "Sign not allowed with integer format specifier 'c'",
+                ));
+            }
+            if spec.alternate {
+                return Err(SpecError::CharFlag(
+                    "Alternate form (#) not allowed with integer format specifier 'c'",
+                ));
+            }
             // 实测：装不下 C long 报一条、装得下但落在 Unicode 外（含负数）报另一条
             let Some(small) = value.to_i64() else {
                 return Err(SpecError::CharTooLarge);
@@ -558,7 +585,7 @@ pub fn format_float(value: f64, spec: &Spec) -> Result<String, SpecError> {
     let upper = matches!(spec.ty, Some('F') | Some('E') | Some('G'));
     if spec.ty == Some('n') {
         if let Some(separator) = spec.grouping.or(spec.grouping_fraction) {
-            return Err(SpecError::GroupingWithLocale(separator));
+            return Err(SpecError::GroupingWithType(separator, 'n'));
         }
     }
     if !value.is_finite() {
