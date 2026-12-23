@@ -441,6 +441,13 @@ pub(crate) fn instance_attribute_delete_inner(
     name: &str,
     skip_user_hook: bool,
 ) -> Result<(), ExecError> {
+    // 死代理的删除按参照抛 ReferenceError。
+    if let Some(None) = crate::builtin_objects::proxy_target(instance, object) {
+        return Err(instance.raise_builtin_error(
+            "ReferenceError",
+            "weakly-referenced object no longer exists",
+        ));
+    }
     let missing = || {
         // SAFETY: object 是存活对象。
         let type_name = unsafe { object.as_ref().ty().as_ref() }.name();

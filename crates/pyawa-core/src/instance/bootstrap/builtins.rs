@@ -175,6 +175,19 @@ impl Instance {
 
 
         );
+        // **真实 weakref.proxy 类型**（round 72）：复用 WeakRefObject 布局；str/repr/getattr/call 槽。
+        let proxy_type = self.alloc_type_raw(
+            "ProxyType",
+            core::mem::size_of::<crate::builtin_objects::WeakRefObject>(),
+            crate::builtin_objects::WeakRefObject::slots()
+                .with_new(crate::builtin_objects::weakref_new)
+                .with_getattr(crate::builtin_objects::proxy_getattr)
+                .with_setattr(crate::builtin_objects::proxy_setattr)
+                .with_str(crate::builtin_objects::proxy_str)
+                .with_repr(crate::builtin_objects::proxy_repr)
+                .with_call(crate::builtin_objects::proxy_call),
+        );
+        assert!(self.register_bases(proxy_type, vec![object_type]).is_some(), "ProxyType 的基类是 object");
 
 
 

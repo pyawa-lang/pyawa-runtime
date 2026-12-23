@@ -9,6 +9,13 @@ pub(crate) fn attribute_lookup_specials(
     object: NonNull<Header>,
     name: &str,
 ) -> Result<Option<Attribute>, ExecError> {
+    // 死代理：任何属性访问（含 __class__）照参照抛 ReferenceError。
+    if let Some(None) = crate::builtin_objects::proxy_target(instance, object) {
+        return Err(instance.raise_builtin_error(
+            "ReferenceError",
+            "weakly-referenced object no longer exists",
+        ));
+    }
     // **类型对象的 `__text_signature__`**（round 86）：参照里 `object.__text_signature__` 是 `"()"`
     // —— `inspect.signature` 对"无自定义 `__init__/__new__` 的类"走 `sigcls.from_callable(object)`
     // 递归，靠它终止 ✓。其它类**不继承**它（参照实测 `dict.__text_signature__` 是 `None` ✓）：
@@ -228,6 +235,12 @@ pub(crate) fn attribute_lookup_specials(
     // `Lib/email/policy.py` 的 `default = EmailPolicy()` 一族在**导入期**就读它 ✗
     //（先前只接了**类型对象**那半边 ✗ ⇒ `'EmailPolicy' object has no attribute '__class__'` ✓）。
     if name == "__class__" {
+        // 代理的 __class__ 是目标类型（type(proxy) 仍是 ProxyType）。
+        if let Some(Some(target)) = crate::builtin_objects::proxy_target(instance, object) {
+            let target_type = instance.type_of(target).cast::<Header>();
+            unsafe { instance.incref_object(target_type.as_ptr()) };
+            return Ok(Attribute::Owned(target_type)).map(Some);
+        }
         // SAFETY: object 是存活对象。
         let class = unsafe { object.as_ref() }.ty();
         // `Owned` 的契约是**新引用** ✓ ⇒ 自己那份要还（先前漏了 ⇒ 实测
