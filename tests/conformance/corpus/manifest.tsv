@@ -489,3 +489,4 @@ with_multi_exception.py	python	a,b,c,d,e,f	-	-
 target_keyword_syntax.py	python	a,b,c,d,e,f,g,h	-	-
 int_protocol_warning.py	python	a,b,c,d,e,f,g,h	-	-
 set_remove_surface.py	python	a,b,c,d,e,f,g,h,i	-	-
+set_argument_surface.py	python	a,b,c,d,e,f,g,h,i,j,k,l,m,n	-	-
