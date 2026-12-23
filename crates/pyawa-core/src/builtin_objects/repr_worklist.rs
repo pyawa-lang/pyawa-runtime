@@ -47,6 +47,20 @@ impl ContainerKind {
     }
 }
 
+/// set 族的递归占位：`set(...)`／`frozenset(...)`／子类名`(...)`（参照实测），其余沿用原占位。
+fn cycle_text_for(
+    instance: &Instance,
+    object: NonNull<Header>,
+    kind: ContainerKind,
+) -> String {
+    if matches!(kind, ContainerKind::Set) {
+        // SAFETY: 调用方保证 object 是存活的容器。
+        let class = unsafe { &*object.as_ptr() }.ty();
+        return format!("{}(...)", instance.type_name(class));
+    }
+    kind.cycle_text().to_owned()
+}
+
 /// `dict` 帧当前在渲染键还是值（`k: v` 的拼接状态）。
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DictPhase {
@@ -460,7 +474,7 @@ impl<'a> ReprWorklist<'a> {
     ) -> Result<ReprStart<'a>, ExecError> {
         match make_frame(instance, object, kind) {
             NewFrame::Frame(frame) => Ok(ReprStart::Worklist(Self { stack: vec![frame] })),
-            NewFrame::Cycle => Ok(ReprStart::Cycle(kind.cycle_text().to_owned())),
+            NewFrame::Cycle => Ok(ReprStart::Cycle(cycle_text_for(instance, object, kind))),
             NewFrame::TooDeep => Err(instance.repr_recursion_error()),
         }
     }
@@ -480,7 +494,7 @@ impl<'a> ReprWorklist<'a> {
                             // 环：子容器已在生成中 ⇒ 直接把循环标记当子文本回填（与旧实现同文本）。
                             NewFrame::Cycle => {
                                 let parent = self.stack.last_mut().expect("子帧失败时父帧仍在");
-                                parent.accept(child_kind.cycle_text().to_owned());
+                                parent.accept(cycle_text_for(instance, child, child_kind));
                                 continue;
                             }
                             NewFrame::TooDeep => return Err(instance.repr_recursion_error()),
