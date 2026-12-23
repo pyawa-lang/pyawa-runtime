@@ -9,6 +9,13 @@ pub(crate) fn attribute_lookup_specials(
     object: NonNull<Header>,
     name: &str,
 ) -> Result<Option<Attribute>, ExecError> {
+    // 死代理：任何属性访问（含 __class__）照参照抛 ReferenceError。
+    if let Some(None) = crate::builtin_objects::proxy_target(instance, object) {
+        return Err(instance.raise_builtin_error(
+            "ReferenceError",
+            "weakly-referenced object no longer exists",
+        ));
+    }
     // **类型对象的 `__text_signature__`**（round 86）：参照里 `object.__text_signature__` 是 `"()"`
     // —— `inspect.signature` 对"无自定义 `__init__/__new__` 的类"走 `sigcls.from_callable(object)`
     // 递归，靠它终止 ✓。其它类**不继承**它（参照实测 `dict.__text_signature__` 是 `None` ✓）：
@@ -66,7 +73,20 @@ pub(crate) fn attribute_lookup_specials(
             if let Some((owner, value)) = instance.type_lookup_owner(object_type, name) {
                 // **自身或"内建基类之上的中间层"都算**（后者是本轮修的格 ✓）；纯内建基类那层
                 // （`dict.update` 这种）留给下面的 `getattr` 槽（走快路 ✓、语义相同 ✓）。
-                if owner == object_type || owner != base {
+                // set 的 `__init__` 在 `set_getattr` 槽（round 63）；strict set 子类这里会先
+                // 命中 `object.__init__` ⇒ 放它落到槽；子类自定义 `__init__`（owner != object）
+                // 仍按快路走。
+                let set_family_getattr = matches!(name, "__init__" | "__reduce__" | "__reduce_ex__")
+                    && instance
+                        .hot_type(HotId::Object)
+                        .is_some_and(|object| owner == object)
+                    && (instance
+                        .hot_type(HotId::Set)
+                        .is_some_and(|set_type| instance.is_subtype(object_type, set_type))
+                        || instance
+                            .hot_type(HotId::FrozenSet)
+                            .is_some_and(|frozen_set| instance.is_subtype(object_type, frozen_set)));
+                if !set_family_getattr && (owner == object_type || owner != base) {
                     let value_type = unsafe { value.as_ref() }.ty();
                     let callable_like = Some(value_type) == instance.hot_type(HotId::Function)
                         || Some(value_type) == instance.hot_type(HotId::BuiltinFunctionOrMethod);
@@ -188,6 +208,17 @@ pub(crate) fn attribute_lookup_specials(
             .collect();
         return Ok(Attribute::Owned(instance.new_tuple(items))).map(Some);
     }
+    // **`type.__base__`**：直接基类的第一项；`object` 没有基类 ⇒ `None`。
+    if name == "__base__" && instance.is_type_object(object) {
+        // SAFETY: 刚判过它是类型对象，且由注册表持有。
+        let bases = unsafe { object.cast::<crate::TypeObject>().as_ref() }.bases();
+        if let Some(base) = crate::classes::primary_base(instance, &bases) {
+            // SAFETY: base 由类型注册表持有；这里新增一份交给调用方。
+            unsafe { instance.incref_object(base.cast::<Header>().as_ptr()) };
+            return Ok(Attribute::Owned(base.cast::<Header>())).map(Some);
+        }
+        return Ok(Attribute::Owned(instance.retain(instance.singletons().none()))).map(Some);
+    }
     // **`__class__`**（第 332 轮；round 74 真 bug 修 ✗）：类型对象的 `__class__` 是它的
     // **元类型** ✓（`class Meta(type)` 的 `C.__class__ is Meta` ✓ —— 先前一律给 `type` ✗ ⇒
     // 自定义元类的类全都答错；`test_metaclass` 的 doctest `C.__class__ is M` 实测 False ✗）。
@@ -204,6 +235,12 @@ pub(crate) fn attribute_lookup_specials(
     // `Lib/email/policy.py` 的 `default = EmailPolicy()` 一族在**导入期**就读它 ✗
     //（先前只接了**类型对象**那半边 ✗ ⇒ `'EmailPolicy' object has no attribute '__class__'` ✓）。
     if name == "__class__" {
+        // 代理的 __class__ 是目标类型（type(proxy) 仍是 ProxyType）。
+        if let Some(Some(target)) = crate::builtin_objects::proxy_target(instance, object) {
+            let target_type = instance.type_of(target).cast::<Header>();
+            unsafe { instance.incref_object(target_type.as_ptr()) };
+            return Ok(Attribute::Owned(target_type)).map(Some);
+        }
         // SAFETY: object 是存活对象。
         let class = unsafe { object.as_ref() }.ty();
         // `Owned` 的契约是**新引用** ✓ ⇒ 自己那份要还（先前漏了 ⇒ 实测
@@ -266,6 +303,14 @@ pub(crate) fn attribute_lookup_specials(
             }
             if matches!(base_name, "Mapping" | "MutableMapping") {
                 flags |= 1 << 6;
+            }
+        }
+        if let Some(abstracts) = instance.attribute_optional_discarding(object, "__abstractmethods__") {
+            let has_abstract = instance.truthiness_of(abstracts).unwrap_or(false);
+            // SAFETY: abstracts 是新引用。
+            unsafe { instance.release_object(abstracts.as_ptr()) };
+            if has_abstract {
+                flags |= 1 << 20; // TPFLAGS_IS_ABSTRACT
             }
         }
         return Ok(Attribute::Owned(instance.new_int(flags as i64))).map(Some);

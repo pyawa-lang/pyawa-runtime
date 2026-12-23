@@ -172,6 +172,23 @@ impl Instance {
             "OM-13：callable_iterator 的基类也是 object"
         );
 
+        // **`collections.deque` 的迭代器类型**（round 41）：参照里是
+        // `collections._deque_iterator`／`collections._deque_reverse_iterator`（本层用短名）。
+        // 载荷与普通内建迭代器同为 `IteratorObject`；属性面走 `iterator_getattr`。
+        // 类型级 `__length_hint__` 由本函数尾部的注册循环挂上。
+        for name in ["_deque_iterator", "_deque_reverse_iterator"] {
+            let ty = self.alloc_type_raw(
+                name,
+                core::mem::size_of::<crate::builtin_objects::IteratorObject>(),
+                crate::builtin_objects::IteratorObject::slots()
+                    .with_getattr(crate::builtin_objects::iterator_getattr),
+            );
+            assert!(
+                self.register_bases(ty, vec![object_type]).is_some(),
+                "OM-13：deque 迭代器类型的基类也是 object"
+            );
+        }
+
         // **内部** Frame 类型：执行器要给被调函数建帧（不进 `TS-41` 的内建表）
         let frame_type = self.alloc_type_raw(
             "frame",
@@ -307,6 +324,32 @@ impl Instance {
                 .is_ok(),
             "单例表在 Instance::new 里只设一次"
         );
+
+        // **类型级 `__length_hint__`**（`operator.length_hint` 的纯 Python 实现按
+        // `type(obj).__length_hint__` 取方法）：内建序列/字典/集合/范围迭代器都应有；
+        // `callable_iterator`／`map` 等参照没有，不挂。
+        for name in [
+            "iterator",
+            "list_iterator",
+            "tuple_iterator",
+            "str_ascii_iterator",
+            "dict_keyiterator",
+            "set_iterator",
+            "bytes_iterator",
+            "bytearray_iterator",
+            "range_iterator",
+            "longrange_iterator",
+            "list_reverseiterator",
+            "reversed",
+            "repeat",
+            "_deque_iterator",
+            "_deque_reverse_iterator",
+        ] {
+            let Some(iterator_type) = self.type_named(name) else {
+                continue;
+            };
+            crate::builtin_objects::install_iterator_length_hint(self, iterator_type);
+        }
     }
 
 }

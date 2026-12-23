@@ -14,6 +14,7 @@ mod defs;
 // （类体里**方法单元**引用的外层局部 ⇒ 外层函数得把它变 cell ✓）；`defs` 是私有子模块，
 // 跨兄弟模块直接取不到 ⇒ 从 `emitter` 这一层 `pub(crate) use` 一次 ✓。
 pub(crate) use self::defs::nested_unit_names;
+pub(crate) use self::defs::global_load_names;
 mod patterns;
 mod control;
 #[path = "expr/compare.rs"]
@@ -26,6 +27,8 @@ mod stmt_compound;
 mod stmt_defs;
 #[path = "stmt/stmt_imports.rs"]
 mod stmt_imports;
+#[path = "stmt/stmt_aug_slice.rs"]
+mod stmt_aug_slice;
 #[path = "stmt/stmt_assign.rs"]
 mod stmt_assign;
 #[path = "stmt/stmt_misc.rs"]
@@ -56,6 +59,8 @@ pub(super) struct WithCleanupPlan {
     pub(super) body_end: usize,
     /// 每一层退出调用的标签（`index > 0` 时清理块跳过三连、`JUMP_BACKWARD_NO_INTERRUPT` 跳回它）。
     pub(super) exit_labels: Vec<usize>,
+    /// 每一层**正常**退出调用的字节区间（内层调用抛错时转给外层清理块）。
+    pub(super) exit_call_ranges: Vec<(usize, usize)>,
     /// 清理块出口要**重放**的余部（`emit_rest_and_tail`）。
     pub(super) rest: Vec<Statement>,
     /// **余部里含 `with`／`try` 时的"余部副本起点"标签**（task-32 ✓）：连续 `with` 的清理块
@@ -67,6 +72,14 @@ pub(super) struct WithCleanupPlan {
     pub(super) normal_terminated: bool,
     /// 整条 `with` 语句的跨度。
     pub(super) span: Span,
+}
+
+/// `return` 出口要按**词法嵌套顺序**处理的两种清理（round 43）：`with` 退出调用与
+/// `except` 处理器的 `POP_EXCEPT`。单独记一份保证两者交叉嵌套时次序正确。
+#[derive(Clone)]
+pub(super) enum ReturnCleanup {
+    With(Vec<Span>),
+    Handler(Option<String>),
 }
 
 pub(super) struct Emitter {
@@ -92,6 +105,12 @@ pub(super) struct Emitter {
     /// **`global` 声明的名字**（第 114 轮）：本作用域里它们不进 `varnames` ✓，
     /// 存储走 `STORE_GLOBAL` ✓（实测模块层与函数层都是 ✓）。
     pub(super) global_names: Vec<String>,
+    /// **类体本层绑定的名字**（round 44）：类体里 `x = …` 是 class Namespace 项，不是闭包。
+    /// 用于区分 `x` 在类体读取时走 `LOAD_NAME`（类局部，含随后赋值）还是
+    /// `LOAD_LOCALS; LOAD_FROM_DICT_OR_DEREF`（只被方法捕获的自由变量）。
+    pub(super) class_locals: Vec<String>,
+    /// 类体里 `nonlocal` 声明的名字（类作用域里要写回外层 cell，不能落 class Namespace）。
+    pub(super) class_nonlocals: Vec<String>,
     /// **折叠出来的常量**：登记时机在收尾之后，先记下"要回填的 `LOAD_CONST` 实参位置"。
     pub(super) pending: Vec<(usize, Constant)>,
     /// 跳转回填：`(要回填的实参字节位置, 标签号, 该指令占用的码元数)`。
@@ -183,6 +202,9 @@ pub(super) struct Emitter {
     /// 当前正处于其**体**内的各层 `with`（每层记各 item 的上下文跨度）。`return` 要**逐层**跑退出调用
     /// （内层先、每层内再按 item 逆序）——实测 `with cm as y: with y: return 1` 的退出次序就是如此。
     pub(super) with_exit_stack: Vec<Vec<Span>>,
+    /// `return` 出口的 `with`／`except` 嵌套次序（最内层在末尾）；与 `with_exit_stack`／
+    /// `handler_stack` 同步 push/pop。
+    pub(super) return_cleanups: Vec<ReturnCleanup>,
     /// 当前 `with` 是否 `async with`（退出调用/`return` 复制件要 await `__aexit__`）。
     pub(super) with_async_stack: Vec<bool>,
     /// **`with` 体内 `return` 的退出调用"起点"**（第 166 轮）：参照把该 `with` 的**受保护区**止于

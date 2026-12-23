@@ -194,8 +194,9 @@ def generate() -> str:
         "/// `BC-40`：指令集版本常量——增删指令、语义变化、cache 宽度变化**必须**递增；",
         "/// `BC-41` 要求它随 `.pyac` 头部一起判陈旧。取值由实现维护。",
         "///",
-        "/// 版本 2：新增 Pyawa 专有指令 `CHECK_ASSIGNMENT`（`BC-65`／`TS-47`）。",
-        "pub const INSTRUCTION_SET_VERSION: u32 = 2;",
+        "/// 版本 2：新增 Pyawa 专有指令 `CHECK_ASSIGNMENT`（`BC-65`／`TS-47`）。
+/// 版本 5：闭包分析只收名字读取，不再把属性名当作自由变量引用。",
+        "pub const INSTRUCTION_SET_VERSION: u32 = 5;",
         "",
         f"/// `BC-30`（实测）：有参指令的编号下界。",
         f"pub const HAVE_ARGUMENT: u16 = {HAVE_ARGUMENT};",

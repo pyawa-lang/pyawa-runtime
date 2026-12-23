@@ -298,7 +298,8 @@ acc ??= 0                             # 只在 None 时赋值
   - **类的 `__qualname__`**：类命名空间里的 `__qualname__`（编译器按定义处写，如 `N2.D`／
     `outer.<locals>.K`）是唯一来源；方法/嵌套定义的 `__qualname__` 在类创建时按**类的完整
     qualname** 补全；类字典**不得**保留公开 `__qualname__` 键（参照 3.14：`getattr_static` 取到
-    的是 getset 描述符）。
+    的是 getset 描述符）。本层把类限定名与 `C.__name__` 的改名覆盖存进**类型对象旁表**（不进
+    类字典）：类字典里的私有键会污染 `enum` 的成员判定与 `typing.Protocol` 的非方法成员检查。
   - **`type.__dict__` 的类型属性**：`__name__`／`__qualname__`／`__module__`／`__bases__` **必须**
     是 `getset_descriptor` 实例（带 `__name__`／`__objclass__ is type`／`__doc__=None`／参照 repr），
     `__get__` 与属性通道**一处真相**；写/删按参照校验（heap 类型只收 str、静态类型
@@ -474,6 +475,9 @@ acc ??= 0                             # 只在 None 时赋值
     ——按 `BC-59` 的 oracle 方法从**参照实现的发射模式**导出（反汇编 `try`／`except`／`else`／
     `finally`／`with`／`except*`），并**必须**由夹具对拍锁住。实测骨架：处理块以 `PUSH_EXC_INFO`
     开头，异常表的 `target` 正指向它
+  - **内联推导式的异常表 `depth` 必须保留「旧目标值 × 目标数 ＋ 容器」的格子**；多目标（如
+    `for k, v in …`）按目标数计算，不能固定为 2，否则清理块会在缺栈状态下执行（round 39 实测
+    `StackUnderflow`）。
   - **当前异常状态（`sys.exc_info()` 的三元组）必须按实例存放**——`OM-1`／`CX-3` **禁止**进程级全局；
     参照实现是 per-thread，Pyawa 将来支持线程时按**实例 × 线程**，**禁止**任何进程级共享
   - **可观察的链语义必须与参照实现一致**：隐式链（处理块内新抛的异常，其 `__context__` 指向

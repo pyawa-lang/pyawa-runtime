@@ -34,8 +34,9 @@ pub(crate) fn numeric_payload(instance: &Instance, raw: NonNull<Header>) -> Opti
     }
     // SAFETY: 调用方保证 raw 是存活对象。
     let ty = unsafe { raw.as_ref() }.ty();
-    if ty == instance.hot_type(HotId::Float).expect("float 已登记") {
-        // SAFETY: 类型身份已确认。
+    let float_type = instance.hot_type(HotId::Float).expect("float 已登记");
+    if ty == float_type || instance.is_subtype(ty, float_type) {
+        // SAFETY: 类型身份已确认（float 子类布局同 float）。
         return Some(unsafe { &*raw.as_ptr().cast::<FloatObject>() }.value());
     }
     None
@@ -277,6 +278,10 @@ pub(crate) fn iterator_type_for(
         // `'frozenset' object is not iterable` ✗ —— `_collections_abc` 的注册那一套会迭代基类集合 ✓，
         // 元类路径一打通就当场踩到 ✓）。
         "set_iterator"
+    } else if subtype_of("deque") {
+        // **`collections.deque`**（round 41）：参照的迭代器是 `collections._deque_iterator`；
+        // 载荷 `IteratorObject`（target=deque, index 递增）＋ 长度守卫。
+        "_deque_iterator"
     } else if instance.singletons().str_type() == ty {
         "str_ascii_iterator"
     } else if subtype_of("bytes") {
@@ -343,7 +348,7 @@ pub(crate) fn sequence_repeat(
     let count = count.max(0) as usize;
     // **`tuple * 1` 返回同一个对象**（round 110）：参照 `tuple_repeat` 的 `count == 1` 分支是
     // `Py_NewRef(self)` ✓ —— `seq_tests.test_repeat` 钉住 `id(s) == id(s*1)` ✓；先前一律造新元组 ✗。
-    if is_tuple_left && count == 1 {
+    if instance.type_of(sequence) == tuple_base && count == 1 {
         return Ok(Some(instance.retain(sequence)));
     }
     // SAFETY: sequence 是存活对象。

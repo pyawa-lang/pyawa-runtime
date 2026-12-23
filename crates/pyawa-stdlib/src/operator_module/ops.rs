@@ -583,31 +583,6 @@ pub(crate) fn index_of_native(
     ))
 }
 
-pub(crate) fn length_hint_native(
-    instance: &Instance,
-    _bound: Option<NonNull<Header>>,
-    args: &[NonNull<Header>],
-    _kwargs: &[(NonNull<Header>, NonNull<Header>)],
-) -> Result<NonNull<Header>, ExecError> {
-    let Some(object) = args.first() else {
-        return Err(instance.raise_builtin_error(
-            "TypeError",
-            &format!(
-                "length_hint expected at least 1 argument, got {}",
-                args.len()
-            ),
-        ));
-    };
-    let default = args
-        .get(1)
-        .and_then(|value| instance.int_value(*value))
-        .unwrap_or(0);
-    match instance.length_of(*object) {
-        Some(length) => Ok(instance.new_int(length as i64)),
-        None => Ok(instance.new_int(default)),
-    }
-}
-
 /// 建 `operator` 模块的命名空间（**新引用** 的 `dict`）。
 /// **`operator.itemgetter(*items)`**（第 308 轮）：返回一个**可调用对象** ✓。
 ///

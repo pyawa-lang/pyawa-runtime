@@ -11,7 +11,6 @@ use crate::builtin_objects::{BuiltinFunctionObject, MethodObject, NativeFn, Prop
 use core::ptr::NonNull;
 use crate::header::Header;
 use crate::instance::Instance;
-use crate::builtin_objects::bound_property;
 
 pub(crate) unsafe fn property_traverse(ptr: *mut Header, visit: &mut dyn FnMut(*mut Header)) {
     // SAFETY: 调用方保证 ptr 指向本类型的存活对象。
@@ -20,75 +19,35 @@ pub(crate) unsafe fn property_traverse(ptr: *mut Header, visit: &mut dyn FnMut(*
     visit(object.fget().as_ptr());
     visit(object.fset().as_ptr());
     visit(object.fdel().as_ptr());
+    if let Some(name) = object.name() {
+        visit(name.as_ptr());
+    }
 }
 
 pub(crate) unsafe fn property_clear(ptr: *mut Header, instance: &Instance) {
     // SAFETY: 调用方保证 ptr 指向本类型的存活对象。
     let object = unsafe { &*ptr.cast::<PropertyObject>() };
-    // SAFETY: 三份引用都由本对象持有。
+    // SAFETY: 各字段引用都由本对象持有。
     unsafe { instance.release_object(object.fget().as_ptr()) };
     unsafe { instance.release_object(object.fset().as_ptr()) };
     unsafe { instance.release_object(object.fdel().as_ptr()) };
+    if let Some(name) = object.set_name(None) {
+        unsafe { instance.release_object(name.as_ptr()) };
+    }
 }
 
 pub unsafe fn property_new(
     class: NonNull<crate::TypeObject>,
-    args: &[NonNull<Header>],
+    _args: &[NonNull<Header>],
     instance: &Instance,
 ) -> Result<NonNull<Header>, crate::ExecError> {
-    // **`property(fget, fset, fdel, doc)`**（第 186 轮：无参也给 `fget=None` 的 property ✓；
-    // `fset`／`fdel` 缺省用 `None` 单例 ✓；`doc` 本层**不收** ✗ —— 已登记的偏差 ✓）。
+    // **空壳**：`property.__init__` 负责填字段与 `__doc__`（CPython 同形：`__new__` 只分配）。
     let none = instance.singletons().none();
-    let pick = |index: usize| -> NonNull<Header> {
-        match args.get(index) {
-            Some(given) => {
-                instance.retain(*given);
-                *given
-            }
-            None => instance.retain(none),
-        }
-    };
-    let fget = pick(0);
-    let fset = pick(1);
-    let fdel = pick(2);
-    // **用调用方给的那个类** ✓（`P3-17` 修 ✗）：`class abstractproperty(property)` 的子类实例
-    // 必须带**自己的类型**（参照 `type(abstractproperty(f)) is abstractproperty` ✓）；先前硬取
-    // `type_named("property")` ✗ ⇒ 子类实例报成基类 ✗（布局已由 `classes.rs` 的 AB-58 表沿用 ✓）。
-    let ty = class;
+    instance.retain(none);
+    instance.retain(none);
+    instance.retain(none);
     Ok(instance
-        .alloc_payload(PropertyObject::new(ty, fget, fset, fdel))
-        .cast::<Header>())
-}
-
-/// `p.getter(f)`／`p.setter(f)`／`p.deleter(f)` 的**共用实现** ✓（返回新 property ✓）。
-pub(crate) unsafe fn property_bind_native(
-    slot: PropertySlot,
-    bound: Option<NonNull<Header>>,
-    args: &[NonNull<Header>],
-    instance: &Instance,
-) -> Result<NonNull<Header>, crate::ExecError> {
-    let owner = bound_property(instance, bound)?;
-    // **无参也合法** ✓（第 186 轮实测：参照的 `property.getter(fget=None)` 默认就是 `None` ✓）。
-    let function = match args.first() {
-        Some(given) => *given,
-        None => instance.singletons().none(),
-    };
-    // SAFETY: owner 是这个类型的存活对象（绑定契约 ✓）。
-    let existing = unsafe { &*owner.as_ptr().cast::<PropertyObject>() };
-    let (fget, fset, fdel) = match slot {
-        PropertySlot::Getter => (function, existing.fset(), existing.fdel()),
-        PropertySlot::Setter => (existing.fget(), function, existing.fdel()),
-        PropertySlot::Deleter => (existing.fget(), existing.fset(), function),
-    };
-    instance.retain(fget);
-    instance.retain(fset);
-    instance.retain(fdel);
-    // **返回与接收者同类型的 property** ✓（参照实测：`abstractproperty(...).setter(f)` 仍是
-    // `abstractproperty` ✓；`class abstractproperty(property)` 在 `Lib/abc.py` ✓）——
-    // 先前硬取 `type_named("property")` ✗ ⇒ 子类经 `.getter/.setter/.deleter` 后**降级成基类** ✗。
-    let ty = instance.type_of(owner);
-    Ok(instance
-        .alloc_payload(PropertyObject::new(ty, fget, fset, fdel))
+        .alloc_payload(PropertyObject::new(class, none, none, none))
         .cast::<Header>())
 }
 
@@ -98,7 +57,7 @@ pub(crate) unsafe fn property_getter_native(
     args: &[NonNull<Header>],
     _kwargs: &[(NonNull<Header>, NonNull<Header>)],
 ) -> Result<NonNull<Header>, crate::ExecError> {
-    unsafe { property_bind_native(PropertySlot::Getter, bound, args, instance) }
+    unsafe { crate::builtin::property_meta::property_bind_native(PropertySlot::Getter, bound, args, instance) }
 }
 
 pub(crate) unsafe fn property_setter_native(
@@ -107,7 +66,7 @@ pub(crate) unsafe fn property_setter_native(
     args: &[NonNull<Header>],
     _kwargs: &[(NonNull<Header>, NonNull<Header>)],
 ) -> Result<NonNull<Header>, crate::ExecError> {
-    unsafe { property_bind_native(PropertySlot::Setter, bound, args, instance) }
+    unsafe { crate::builtin::property_meta::property_bind_native(PropertySlot::Setter, bound, args, instance) }
 }
 
 pub(crate) unsafe fn property_deleter_native(
@@ -116,7 +75,7 @@ pub(crate) unsafe fn property_deleter_native(
     args: &[NonNull<Header>],
     _kwargs: &[(NonNull<Header>, NonNull<Header>)],
 ) -> Result<NonNull<Header>, crate::ExecError> {
-    unsafe { property_bind_native(PropertySlot::Deleter, bound, args, instance) }
+    unsafe { crate::builtin::property_meta::property_bind_native(PropertySlot::Deleter, bound, args, instance) }
 }
 
 /// **`property.__get__`** ✓（描述符协议；第 279 轮接线）—— `@property` 从"只能构造"变成**真的生效** ✓。
@@ -182,9 +141,10 @@ pub unsafe fn property_descriptor_get(
     let fget = unsafe { &*property.as_ptr().cast::<PropertyObject>() }.fget();
     let target = target.expect("上面判过 `obj` 不是 `None`");
     if fget == instance.singletons().none() {
+        let display = crate::builtin::property_meta::property_display(instance, property, target)?;
         return Err(instance.raise_builtin_error(
             "AttributeError",
-            &format!("{} has no getter", property_display(instance, property, target)),
+            &format!("{display} has no getter"),
         ));
     }
     // **一律按"位置实参"交出去** ✓（task-14 真 bug 修 ✗）：先前用 `bound_self` 绑 ✗ ⇒ 对**普通函数**
@@ -194,42 +154,6 @@ pub unsafe fn property_descriptor_get(
     // ⇒ 实测 `Point(1,2).x` 报 `itemgetter expected 1 argument, got 0` ✗。
     // `call_value` 是公开入口 ✓（自己按契约拷贝实参 ✓），三种 `fget` 形态都合 ✓。
     crate::executor::call::call_value(instance, fget, &[target], &[])
-}
-
-/// **描述符的错误文案前缀**：`property '<名字>' of '<类型>' object` ✓。
-///
-/// 参照把属性名存在 property **对象自己**身上（`__set_name__` ✓）；本层的 `PropertyObject`
-/// **不存名字** ✗ ⇒ 这里退一步：在**接收者类型的 MRO 类型字典**里按"值指针就是它"反查属性名 ✓
-/// （正常访问路径 100% 命中 ✓；匿名 `property()` 反查不到 ⇒ 参照也是那句不带名字的文案 ✓）。
-/// **如实登记**：把 `C.__dict__['x']` 这个 property 强行 `__set__` 到**别的类型**实例上时，
-/// 参照仍报 `'x'`（名字存在对象上 ✓），本层反查不到 ⇒ 少个名字 ✓（不进差异清单，属未覆盖形态 ✓）。
-fn property_display(
-    instance: &Instance,
-    property: NonNull<Header>,
-    receiver: NonNull<Header>,
-) -> String {
-    // SAFETY: receiver 是本次调用借来的存活对象。
-    let object_type = unsafe { receiver.as_ref() }.ty();
-    let type_name = instance.type_name(object_type);
-    // SAFETY: 类型对象由注册表持有，MRO 里的类型同样存活。
-    for entry in unsafe { object_type.as_ref() }.mro() {
-        // SAFETY: 同上。
-        let Some(mapping) = (unsafe { entry.as_ref() }).dict() else {
-            continue;
-        };
-        // SAFETY: mapping 由类型对象持有。
-        let dict = unsafe { &*mapping.as_ptr().cast::<crate::builtin_objects::DictObject>() };
-        let found = dict
-            .entries()
-            .into_iter()
-            .find(|(_, value)| *value == property);
-        if let Some((key, _)) = found {
-            if let Some(name) = instance.text_of(key) {
-                return format!("property '{name}' of '{type_name}' object");
-            }
-        }
-    }
-    format!("property of '{type_name}' object")
 }
 
 /// **`property.__set__(obj, value)`** ✓（`P3-17` 的**数据描述符写**）。
@@ -276,9 +200,10 @@ pub unsafe fn property_descriptor_set(
     // SAFETY: `this` 是本次调用借来的存活对象。
     let fset = unsafe { &*property.as_ptr().cast::<PropertyObject>() }.fset();
     if fset == instance.singletons().none() {
+        let display = crate::builtin::property_meta::property_display(instance, property, target)?;
         return Err(instance.raise_builtin_error(
             "AttributeError",
-            &format!("{} has no setter", property_display(instance, property, target)),
+            &format!("{display} has no setter"),
         ));
     }
     // 同 `__get__`：**按位置实参**交出去 ✓（覆盖普通函数／已绑定可调用／原生三种形态 ✓）。
@@ -323,9 +248,10 @@ pub unsafe fn property_descriptor_delete(
     // SAFETY: `this` 是本次调用借来的存活对象。
     let fdel = unsafe { &*property.as_ptr().cast::<PropertyObject>() }.fdel();
     if fdel == instance.singletons().none() {
+        let display = crate::builtin::property_meta::property_display(instance, property, target)?;
         return Err(instance.raise_builtin_error(
             "AttributeError",
-            &format!("{} has no deleter", property_display(instance, property, target)),
+            &format!("{display} has no deleter"),
         ));
     }
     let returned = crate::executor::call::call_value(instance, fdel, &[target], &[])?;
@@ -360,13 +286,6 @@ pub unsafe fn property_getattr(
         // **`__isabstractmethod__` 委托 `fget`**（round 235）：参照 `property.__isabstractmethod__`
         // 就是 `fget.__isabstractmethod__`（没有给 `False` ✓）——`Lib/abc.py` 的 `abstractproperty`
         // 靠它判抽象 ✓（`test_abc.test_abstractproperty_basics` ✓）。
-        "__isabstractmethod__" => {
-            let found = instance
-                .attribute_optional_of(object.fget(), "__isabstractmethod__")
-                .ok()
-                .flatten();
-            return Some(found.unwrap_or_else(|| instance.retain(instance.singletons().boolean(false))));
-        }
         "getter" | "setter" | "deleter" => {}
         _ => return None,
     }
@@ -392,4 +311,44 @@ pub unsafe fn property_getattr(
         owner,
     ));
     Some(bound.into_raw().cast::<Header>())
+}
+
+
+/// `property.__isabstractmethod__` 的 getset 描述符 `__get__`：任一访问器抽象即为真。
+pub(crate) fn property_isabstract_native(
+    instance: &Instance,
+    _bound: Option<NonNull<Header>>,
+    args: &[NonNull<Header>],
+    _kwargs: &[(NonNull<Header>, NonNull<Header>)],
+) -> Result<NonNull<Header>, crate::ExecError> {
+    let Some(target) = args.first().copied() else {
+        return Err(instance.raise_builtin_error(
+            "TypeError",
+            "descriptor '__isabstractmethod__' of 'property' object needs an argument",
+        ));
+    };
+    let ty = instance.type_of(target);
+    if !instance
+        .hot_type(HotId::Property)
+        .is_some_and(|base| instance.is_subtype(ty, base))
+    {
+        let name = instance.type_name(ty);
+        return Err(instance.raise_builtin_error(
+            "TypeError",
+            &format!("descriptor '__isabstractmethod__' for 'property' objects doesn't apply to a '{name}' object"),
+        ));
+    }
+    // SAFETY: 类型已确认是 property 或其子类。
+    let object = unsafe { &*target.as_ptr().cast::<PropertyObject>() };
+    for part in [object.fget(), object.fset(), object.fdel()] {
+        if let Some(value) = instance.attribute_optional_discarding(part, "__isabstractmethod__") {
+            let is_abstract = instance.truthiness_of(value);
+            // SAFETY: value 是 attribute_optional_discarding 给的新引用。
+            unsafe { instance.release_object(value.as_ptr()) };
+            if is_abstract? {
+                return Ok(instance.retain(instance.singletons().boolean(true)));
+            }
+        }
+    }
+    Ok(instance.retain(instance.singletons().boolean(false)))
 }

@@ -192,6 +192,8 @@ impl Emitter {
                 // 体期间记下这一层（`return` 要逐层跑退出调用；内层先 ⇒ 用栈的**逆序**遍历）
                 let saved_with_exits = self.with_exit_stack.clone();
                 self.with_exit_stack.push(context_spans.clone());
+                let saved_return_cleanups = self.return_cleanups.clone();
+                self.return_cleanups.push(ReturnCleanup::With(context_spans.clone()));
                 let saved_epilogue_body = self.in_epilogue_body;
                 self.in_epilogue_body = true;
                 // **体期间栈上多出 `2 × items.len()` 格**（上下文 ＋ `__exit__`）⇒ 体内嵌套
@@ -212,6 +214,7 @@ impl Emitter {
                 self.with_depth = saved_with_depth;
                 self.in_epilogue_body = saved_epilogue_body;
                 self.with_exit_stack = saved_with_exits;
+                self.return_cleanups = saved_return_cleanups;
                 self.with_return_span = saved_with_return;
                 // **受保护区止于"正常流末尾"** ✓（第 166 轮）：体内有 `return` 时，参照的右端是**退出调用之前**
                 // 那一点 ✓（用 `return` 路径记下的 `with_body_end` ✓）；没有 `return` 就仍是当前长度 ✓。
@@ -241,6 +244,7 @@ impl Emitter {
                 let dead_normal_exit = block_terminates(body) && items.len() == 1;
                 // **逆序**的退出调用（内层先退）；每条记一个标签，供清理块跳回
                 let mut exit_labels: Vec<usize> = vec![0; items.len()];
+                let mut exit_call_ranges: Vec<(usize, usize)> = vec![(0, 0); items.len()];
                 let mut terminated = true;
                 // **连续 `with` 的余部重放防爆** ✓（task-32 ✓）：余部里含 `with`／`try` 时，
                 // 在最外层清理块重放余部之前打一个标签；清理块正常完成改**跳回**这里（与参照
@@ -257,7 +261,9 @@ impl Emitter {
                         let label = self.new_label();
                         self.mark_label(label);
                         exit_labels[index] = label;
+                        let exit_start = self.unit.code.len();
                         self.emit_with_exit_call(context_span, none_index);
+                        exit_call_ranges[index] = (exit_start, self.unit.code.len());
                     }
                     if needs_continuation {
                         let label = self.new_label();
@@ -276,6 +282,7 @@ impl Emitter {
                     return_holes: body_return_holes.clone(),
                     body_end,
                     exit_labels: exit_labels.clone(),
+                    exit_call_ranges,
                     rest: rest.to_vec(),
                     span: *span,
                     continuation,
@@ -484,6 +491,7 @@ impl Emitter {
                     }
                     // **压一层处理器** ✓（第 203 轮）：里面的 `return` 要按参照收尾 ✓。
                     self.handler_stack.push(handler.name.clone());
+                    self.return_cleanups.push(ReturnCleanup::Handler(handler.name.clone()));
                     self.handler_depth += 1;
                     // 处理块出口清理的落点（`break`／`continue` 发射时记进来；见 Emitter 字段注释）。
                     self.handler_exit_cleanups.push(usize::MAX);
@@ -491,6 +499,7 @@ impl Emitter {
                     let exit_cleanup_mark = self.handler_exit_cleanups.pop().unwrap_or(usize::MAX);
                     self.handler_depth -= 1;
                     self.handler_stack.pop();
+                    self.return_cleanups.pop();
                     if !finally_body.is_empty() {
                         self.finally_stack.pop();
                     }

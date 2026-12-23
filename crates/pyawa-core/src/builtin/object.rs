@@ -11,6 +11,7 @@ use core::ptr::NonNull;
 use crate::header::Header;
 use crate::instance::Instance;
 use crate::builtin_objects::container_receiver;
+use crate::builtin_objects::MethodObject;
 
 /// `object.__subclasshook__(cls, subclass)` ✓（第 722 轮）：参照里默认返回 **`NotImplemented`** ✓
 /// —— `Lib/_py_abc.py:123` 的 `ok = cls.__subclasshook__(subclass)` 正读它 ✗（先前 `object` 上
@@ -132,6 +133,58 @@ pub fn object_ne_native(
     Ok(instance.new_bool(!equal))
 }
 
+/// bound method 的 `(function, self)` 相等性：两侧都是 method 才判，否则 `None`。
+fn method_pair_equal(
+    instance: &Instance,
+    left: NonNull<Header>,
+    right: NonNull<Header>,
+) -> Option<bool> {
+    let method_type = instance.hot_type(HotId::Method)?;
+    if !instance.is_subtype(instance.type_of(left), method_type)
+        || !instance.is_subtype(instance.type_of(right), method_type)
+    {
+        return None;
+    }
+    // SAFETY: 上面已确认两侧都是 method（或其子类）。
+    let a = unsafe { &*left.as_ptr().cast::<MethodObject>() };
+    let b = unsafe { &*right.as_ptr().cast::<MethodObject>() };
+    Some(a.function() == b.function() && a.this() == b.this())
+}
+
+/// `method.__eq__`：比较绑定的函数与 `self`（参照语义）。
+pub fn method_eq_native(
+    instance: &Instance,
+    bound: Option<NonNull<Header>>,
+    args: &[NonNull<Header>],
+    _kwargs: &[(NonNull<Header>, NonNull<Header>)],
+) -> Result<NonNull<Header>, crate::ExecError> {
+    let (receiver, rest) = container_receiver(bound, args);
+    let (Some(left), Some(right)) = (receiver, rest.first()) else {
+        return Err(instance.raise_builtin_error("TypeError", "__eq__ expected 2 arguments"));
+    };
+    match method_pair_equal(instance, left, *right) {
+        Some(equal) => Ok(instance.new_bool(equal)),
+        None => Ok(instance.retain(instance.not_implemented())),
+    }
+}
+
+/// `method.__ne__`：`method.__eq__` 的取反。
+pub fn method_ne_native(
+    instance: &Instance,
+    bound: Option<NonNull<Header>>,
+    args: &[NonNull<Header>],
+    _kwargs: &[(NonNull<Header>, NonNull<Header>)],
+) -> Result<NonNull<Header>, crate::ExecError> {
+    let (receiver, rest) = container_receiver(bound, args);
+    let (Some(left), Some(right)) = (receiver, rest.first()) else {
+        return Err(instance.raise_builtin_error("TypeError", "__ne__ expected 2 arguments"));
+    };
+    match method_pair_equal(instance, left, *right) {
+        Some(equal) => Ok(instance.new_bool(!equal)),
+        None => Ok(instance.retain(instance.not_implemented())),
+    }
+}
+
 /// `object.__repr__(self)`：本层已有的默认 repr（`object_repr`）。
 
 /// **`object.__lt__` 一族**（round 87）：参照里 `object.__dict__` 有四个富比较 dunder，默认都返回
@@ -157,331 +210,9 @@ pub fn object_sizeof_native(
     Ok(instance.new_int(core::mem::size_of::<crate::Header>() as i64))
 }
 
-/// **`object.__getstate__()`**（round 87，PEP 574 一族）：参照 3.11+ 的默认实现 ——
-/// 有实例字典就给（`dict`）；没有就给 `None` ✓。`copy`／`pickle` 的默认状态路径要用它 ✓。
-pub fn object_getstate_native(
-    instance: &Instance,
-    bound: Option<NonNull<Header>>,
-    _args: &[NonNull<Header>],
-    _kwargs: &[(NonNull<Header>, NonNull<Header>)],
-) -> Result<NonNull<Header>, crate::ExecError> {
-    let Some(object) = bound else {
-        return Err(instance.raise_builtin_error(
-            "TypeError",
-            "descriptor '__getstate__' needs an argument",
-        ));
-    };
-    match crate::mounted_instance_dict(instance, object) {
-        Some(mapping) => Ok(instance.retain(mapping)),
-        None => Ok(instance.new_none()),
-    }
-}
+pub use crate::builtin::object_getstate::object_getstate_native;
 
-/// **`object.__reduce__()`**（round 87）：委托 `__reduce_ex__(0)` ✓（参照的默认实现同口径 ✓；
-/// `rlcompleter` 只要求它**可调用**，但把它做成真实现以免影响 `copy`／`pickle` 的默认路径 ✓）。
-pub fn object_reduce_native(
-    instance: &Instance,
-    bound: Option<NonNull<Header>>,
-    _args: &[NonNull<Header>],
-    _kwargs: &[(NonNull<Header>, NonNull<Header>)],
-) -> Result<NonNull<Header>, crate::ExecError> {
-    let Some(object) = bound else {
-        return Err(instance.raise_builtin_error(
-            "TypeError",
-            "descriptor '__reduce__' needs an argument",
-        ));
-    };
-    let protocol = instance.new_int(0);
-    let result = object_reduce_ex_native(instance, Some(object), &[protocol], &[]);
-    instance.release(protocol);
-    result
-}
-
-/// `object.__reduce_ex__(protocol)` ✓（参照里它**存在** ✓：协议 0/1 走 `copyreg._reconstructor`、
-/// 协议 ≥2 走 `copyreg.__newobj__` ✓）。本层如实给一个**形状合理**的结果
-/// `(类型, 空参数元组)` ✓ —— 导入期只需要"取得到、不抛" ✓（`enum.py` 还要在类上**设置**它 ✓）。
-pub fn object_reduce_ex_native(
-    instance: &Instance,
-    bound: Option<NonNull<Header>>,
-    args: &[NonNull<Header>],
-    _kwargs: &[(NonNull<Header>, NonNull<Header>)],
-) -> Result<NonNull<Header>, crate::ExecError> {
-    let (receiver, _) = container_receiver(bound, args);
-    let Some(object) = receiver else {
-        return Err(instance.raise_builtin_error("TypeError", "__reduce_ex__ 需要一个实参"));
-    };
-    // SAFETY: object 由调用方保证存活。
-    let ty = unsafe { object.as_ref() }.ty();
-    // **类型自己覆写的 `__reduce__` 优先**（round 111）：参照的 `object.__reduce_ex__` 先看
-    // `type(obj).__reduce__` 是不是 object 那份，是覆写就**直接调它** ✓。本层的迭代器把
-    // `__reduce__` 挂在 **getattr 槽**（`iterator_getattr`）上 ⇒ 这里要能取到它 ✓
-    //（`pickle` 的 protocol 0/1 否则走 `save_global` ⇒ `Can't pickle <class 'list_iterator'>` ✗）。
-    // 内建**迭代器**一族把 `__reduce__` 挂在 **getattr 槽**（`iterator_getattr`）上 ⇒ 类型字典里
-    // 查不到"自己的 `__reduce__`" ✓ ⇒ 这里按类型族点名认（与 `iterator_type_for` 同一张名单 ✓）。
-    let iterator_like = [
-        "list_iterator",
-        "tuple_iterator",
-        "str_ascii_iterator",
-        "dict_keyiterator",
-        "set_iterator",
-        "bytes_iterator",
-        "bytearray_iterator",
-        "list_reverseiterator",
-        "reversed",
-    ]
-    .iter()
-    .any(|name| {
-        instance
-            .type_named(name)
-            .is_some_and(|base| instance.is_subtype(ty, base))
-    });
-    let callable_like = instance.hot_type(HotId::BuiltinFunctionOrMethod)
-        .is_some_and(|base| instance.is_subtype(ty, base))
-        || instance.hot_type(HotId::Method)
-            .is_some_and(|base| instance.is_subtype(ty, base));
-    if iterator_like || callable_like {
-        if let Some(result) = crate::executor::call::call_object_method(
-            instance,
-            object,
-            "__reduce__",
-            &[],
-        )? {
-            return Ok(result);
-        }
-    }
-    // **`list` 族的"可重建"形状**（round 104）：参照协议 4 给
-    // `(copyreg.__newobj__, (类,), None, 元素迭代器, None)` ✓ —— 先前一律给 `(类型, 空参数元组)` ✗
-    // ⇒ `copy.copy(list 子类)`／`deepcopy` 得到**空列表** ✗（官方 `test_xml_dom_minicompat` 的
-    // `test_nodelist_copy`／`test_nodelist_deepcopy` ✓）。`copy._reconstruct` 按 5 元组的第 4 项
-    // 逐个 `append` ✓。
-    let list_type = instance.hot_type(HotId::List);
-    if list_type.is_some_and(|base| instance.is_subtype(ty, base)) {
-        if let Ok(Some(copyreg)) =
-            crate::executor::import::import_through_bridge(instance, "copyreg")
-        {
-            if let Some(namespace) = crate::mounted_instance_dict(instance, copyreg) {
-                if let Some(newobj) = instance.dict_get(namespace, "__newobj__") {
-                    let class_value = instance.retain(ty.cast::<Header>());
-                    let args = instance.new_tuple(vec![class_value]);
-                    let state = instance.retain(instance.singletons().none());
-                    let listiter = instance.iter_object(object)?;
-                    let dictiter = instance.retain(instance.singletons().none());
-                    return Ok(instance.new_tuple(vec![
-                        instance.retain(newobj),
-                        args,
-                        state,
-                        listiter,
-                        dictiter,
-                    ]));
-                }
-            }
-        }
-    }
-    // **`dict` 族的"可重建"形状**（round 225 真 bug 修 ✗）：参照协议 ≥2 给
-    // `(copyreg.__newobj__, (类,), None, None, iter(obj.items()))` ✓ —— `copy._reconstruct`
-    // 按第 5 项**逐对写入** ✓。先前落到通用形状（第 5 项 `None`）✗ ⇒ `copy.copy(Counter(...))`
-    // 得到**空 Counter** ✗（`test_collections.TestCounter.test_copying` ✓；`Counter` 是 dict 子类 ✓）。
-    let dict_type = instance.hot_type(HotId::Dict);
-    if dict_type.is_some_and(|base| instance.is_subtype(ty, base)) {
-        if let Ok(Some(copyreg)) =
-            crate::executor::import::import_through_bridge(instance, "copyreg")
-        {
-            if let Some(namespace) = crate::mounted_instance_dict(instance, copyreg) {
-                if let Some(newobj) = instance.dict_get(namespace, "__newobj__") {
-                    let class_value = instance.retain(ty.cast::<Header>());
-                    let args = instance.new_tuple(vec![class_value]);
-                    let state = instance.retain(instance.singletons().none());
-                    let listiter = instance.retain(instance.singletons().none());
-                    let items = crate::executor::call::call_object_method(
-                        instance,
-                        object,
-                        "items",
-                        &[],
-                    )?;
-                    let dictiter = match items {
-                        Some(items) => {
-                            let iterator = instance.iter_object(items)?;
-                            instance.release(items);
-                            iterator
-                        }
-                        None => instance.retain(instance.singletons().none()),
-                    };
-                    return Ok(instance.new_tuple(vec![
-                        instance.retain(newobj),
-                        args,
-                        state,
-                        listiter,
-                        dictiter,
-                    ]));
-                }
-            }
-        }
-    }
-    // **`tuple` 族的"可重建"形状**（round 210 真 bug 修 ✗）：参照协议 ≥2 给
-    // `(copyreg.__newobj__, (类, *self.__getnewargs__()), None, None, None)` ✓ —— 先前落到通用
-    // 5 元组、参数只有 `(类,)` ✗ ⇒ `NT(1,2,3)` 的 `copy.copy` 报
-    // `NT.__new__() missing 3 required positional arguments` ✗（`test_collections.TestNamedTuple` 一片 ✓）。
-    let protocol = args
-        .first()
-        .copied()
-        .and_then(|value| instance.int_of(value).and_then(|number| number.to_i64()))
-        .unwrap_or(0);
-    let tuple_type = instance.hot_type(HotId::Tuple);
-    if protocol >= 2
-        && tuple_type.is_some_and(|base| instance.is_subtype(ty, base))
-        && Some(ty) != tuple_type
-    {
-        if let Some(newargs) =
-            crate::executor::call::call_object_method(instance, object, "__getnewargs__", &[])?
-        {
-            if let Ok(Some(copyreg)) =
-                crate::executor::import::import_through_bridge(instance, "copyreg")
-            {
-                if let Some(namespace) = crate::mounted_instance_dict(instance, copyreg) {
-                    if let Some(newobj) = instance.dict_get(namespace, "__newobj__") {
-                        let items = instance.tuple_items(newargs).unwrap_or_default();
-                        // **先逐项 retain 再放 newargs**（`tuple_items` 给的是**借用** ✓）。
-                        let mut values: Vec<NonNull<Header>> =
-                            Vec::with_capacity(items.len() + 1);
-                        values.push(instance.retain(ty.cast::<Header>()));
-                        for item in items {
-                            values.push(instance.retain(item));
-                        }
-                        // SAFETY: newargs 是新引用，本函数接手。
-                        unsafe { instance.release_object(newargs.as_ptr()) };
-                        let tuple_args = instance.new_tuple(values);
-                        let empty = instance.retain(instance.singletons().none());
-                        return Ok(instance.new_tuple(vec![
-                            instance.retain(newobj),
-                            tuple_args,
-                            empty,
-                            instance.retain(instance.singletons().none()),
-                            instance.retain(instance.singletons().none()),
-                        ]));
-                    }
-                }
-            }
-        }
-    }
-    // **通用实例的 protocol ≥ 2 形状**（round 109 真 bug 修）：参照给
-    // `(copyreg.__newobj__, (类,), state[, None, None])` ✓ —— 先前只给 `(类型, ())` ✗
-    // ⇒ `copy.copy`／`copy.deepcopy` **丢所有实例属性** ✗（`tarfile` 的 `addfile` 先 `copy.copy(TarInfo)`
-    // ⇒ 写出的头里名字/字段全空 ✗，官方 `test_shutil` 的归档用例与 `test_tarfile` 一族 ✓）。
-    let protocol = args
-        .first()
-        .copied()
-        .and_then(|value| instance.int_of(value).and_then(|number| number.to_i64()))
-        .unwrap_or(0);
-    if protocol >= 2 {
-        if let Ok(Some(copyreg)) =
-            crate::executor::import::import_through_bridge(instance, "copyreg")
-        {
-            if let Some(namespace) = crate::mounted_instance_dict(instance, copyreg) {
-                if let Some(newobj) = instance.dict_get(namespace, "__newobj__") {
-                    let class_value = instance.retain(ty.cast::<Header>());
-                    let tuple_args = instance.new_tuple(vec![class_value]);
-                    // **state**：实例属性字典的**副本**（参照给新 dict ✓）；没有属性 ⇒ `None` ✓。
-                    let state = match crate::executor::protocol::instance_attributes(instance, object)
-                        .and_then(|attributes| instance.dict_entries(attributes))
-                    {
-                        Some(entries) if !entries.is_empty() => {
-                            let state = instance.new_dict();
-                            for (key, value) in entries {
-                                instance.dict_insert_raw(
-                                    state,
-                                    instance.retain(key),
-                                    instance.retain(value),
-                                );
-                            }
-                            instance.retain(state)
-                        }
-                        _ => instance.retain(instance.singletons().none()),
-                    };
-                    let empty = instance.retain(instance.singletons().none());
-                    return Ok(instance.new_tuple(vec![
-                        instance.retain(newobj),
-                        tuple_args,
-                        state,
-                        empty,
-                        instance.retain(instance.singletons().none()),
-                    ]));
-                }
-            }
-        }
-    }
-    // **协议 0／1 的形状**（round 116 真缺口）：参照给
-    // `(copyreg._reconstructor, (类, object, None), state)` ✓ —— 先前落到"`(类型, 空参数元组)`" ✗
-    // ⇒ 协议 0／1 的 pickle／copy **丢全部实例属性** ✗（`test_userlist.test_pickle` 的
-    // `pickle.dumps(lst, 0/1)` 反序列化后 `[] != [4,5,6,7]` ✓）。
-    {
-        if let Ok(Some(copyreg)) = crate::executor::import::import_through_bridge(instance, "copyreg") {
-            if let Some(namespace) = crate::mounted_instance_dict(instance, copyreg) {
-                if let Some(reconstructor) = instance.dict_get(namespace, "_reconstructor") {
-                    let class_value = instance.retain(ty.cast::<Header>());
-                    // **`tuple` 子类**（round 211）：参照给 `(cls, tuple, self.__getnewargs__())` ✓ ——
-                    // `_reconstructor` 再 `tuple.__new__(cls, state)` 重建成员 ✓（本层这条静态调用已成立 ✓）。
-                    let tuple_base = instance.hot_type(HotId::Tuple);
-                    let is_tuple_subclass = tuple_base
-                        .is_some_and(|base| instance.is_subtype(ty, base) && Some(ty) != tuple_base);
-                    let base_value = if is_tuple_subclass {
-                        instance.retain(tuple_base.expect("刚判过").cast::<Header>())
-                    } else {
-                        instance.hot_type(HotId::Object)
-                            .map(|object_ty| instance.retain(object_ty.cast::<Header>()))
-                            .unwrap_or_else(|| instance.retain(instance.singletons().none()))
-                    };
-                    // 第三参数：tuple 子类给 `__getnewargs__()` 结果；其余给 `None` ✓。
-                    let reconstructor_state = if is_tuple_subclass {
-                        match crate::executor::call::call_object_method(
-                            instance,
-                            object,
-                            "__getnewargs__",
-                            &[],
-                        )? {
-                            Some(newargs) => newargs,
-                            None => instance.retain(instance.singletons().none()),
-                        }
-                    } else {
-                        instance.retain(instance.singletons().none())
-                    };
-                    let reconstructor_args = instance.new_tuple(vec![
-                        class_value,
-                        base_value,
-                        reconstructor_state,
-                    ]);
-                    let state = if is_tuple_subclass {
-                        instance.retain(instance.singletons().none())
-                    } else {
-                        match crate::executor::protocol::instance_attributes(instance, object)
-                            .and_then(|attributes| instance.dict_entries(attributes))
-                        {
-                            Some(entries) if !entries.is_empty() => {
-                                let state = instance.new_dict();
-                                for (key, value) in entries {
-                                    instance.dict_insert_raw(
-                                        state,
-                                        instance.retain(key),
-                                        instance.retain(value),
-                                    );
-                                }
-                                instance.retain(state)
-                            }
-                            _ => instance.retain(instance.singletons().none()),
-                        }
-                    };
-                    return Ok(instance.new_tuple(vec![
-                        instance.retain(reconstructor),
-                        reconstructor_args,
-                        state,
-                    ]));
-                }
-            }
-        }
-    }
-    // 类型对象也是对象（本层如此登记）⇒ 直接当元组第一项 ✓。
-    let ty_object = ty.cast::<Header>();
-    Ok(instance.new_tuple(vec![ty_object, instance.new_tuple(Vec::new())]))
-}
+pub use crate::builtin::object_reduce::{object_reduce_native, object_reduce_ex_native};
 
 /// **直接调用"接收者类型的 repr 槽"**（round 114）：类型级 `__repr__` 包装器用它 ✓ ——
 /// 参照里 `set.__repr__(子类实例)` 调的是 **C 的 slot** ✓（**不**走子类的 `__repr__` 覆写 ✓）——
@@ -750,6 +481,13 @@ pub fn object_init_native(
 ///
 /// **如实登记的偏差**：与参照各类型的哈希值**不一致**（本层的字典查键走 `values_equal`
 /// 与 `dict_position` ✓，不靠这个值 ✓）；同一对象在同一进程里**恒定** ✓。
+/// 对象身份哈希（`object.__hash__`、`hash()` 的函数／类型／模块分支与 NaN 浮点共用）。
+pub fn hash_object_identity(object: NonNull<Header>) -> i64 {
+    let address = object.as_ptr() as u64;
+    let value = address.rotate_left(16) as i64;
+    if value == -1 { -2 } else { value }
+}
+
 pub fn object_hash_native(
     instance: &Instance,
     bound: Option<NonNull<Header>>,
@@ -761,7 +499,25 @@ pub fn object_hash_native(
         return Err(instance.raise_builtin_error("TypeError", "descriptor '__hash__' needs an argument"));
     };
     let _ = _NonNull::<Header>::dangling;
-    // 指针右移几位再当成有符号数（去掉低位对齐的规律性 ✓）。
-    let value = (_object.as_ptr() as isize) >> 4;
-    Ok(instance.new_int(value as i64))
+    Ok(instance.new_int(hash_object_identity(_object)))
+}
+
+/// `object.__hash__` 的类型级入口：未绑定时第一个位置实参是接收者。
+pub(crate) fn object_hash_descriptor(
+    instance: &Instance,
+    bound: Option<NonNull<Header>>,
+    args: &[NonNull<Header>],
+    kwargs: &[(NonNull<Header>, NonNull<Header>)],
+) -> Result<NonNull<Header>, crate::ExecError> {
+    let (receiver, rest) = match (bound, args.split_first()) {
+        (Some(receiver), _) => (receiver, args),
+        (None, Some((first, rest))) => (*first, rest),
+        (None, None) => {
+            return Err(instance.raise_builtin_error(
+                "TypeError",
+                "descriptor '__hash__' of 'object' object needs an argument",
+            ))
+        }
+    };
+    object_hash_native(instance, Some(receiver), rest, kwargs)
 }

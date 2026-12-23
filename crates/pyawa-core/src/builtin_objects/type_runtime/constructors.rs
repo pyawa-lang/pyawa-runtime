@@ -165,17 +165,40 @@ pub(crate) fn find_defining_class(
     instance: &Instance,
     code: NonNull<Header>,
     this: NonNull<Header>,
+    class_name: &str,
 ) -> Option<NonNull<Header>> {
     if instance.is_type_object(this) {
         // SAFETY: `is_type_object` 刚确认 ⇒ 载荷是 `TypeObject`，由注册表持有。
         let self_type = this.cast::<crate::TypeObject>();
+        if let Some(found) = scan_mro_for_name(self_type, class_name) {
+            return Some(found);
+        }
+        if let Some(found) = scan_mro_for_name(instance.type_of(this), class_name) {
+            return Some(found);
+        }
         if let Some(found) = scan_mro_for_code(instance, code, self_type) {
             return Some(found);
         }
         // 元类里定义的 `__new__`／classmethod：定义类是 `type(this)` 的 MRO 上的那个类。
         return scan_mro_for_code(instance, code, instance.type_of(this));
     }
-    scan_mro_for_code(instance, code, instance.type_of(this))
+    let this_type = instance.type_of(this);
+    if let Some(found) = scan_mro_for_name(this_type, class_name) {
+        return Some(found);
+    }
+    scan_mro_for_code(instance, code, this_type)
+}
+
+fn scan_mro_for_name(
+    root: NonNull<crate::TypeObject>,
+    class_name: &str,
+) -> Option<NonNull<Header>> {
+    for entry in unsafe { root.as_ref() }.mro() {
+        if unsafe { entry.as_ref() }.name() == class_name {
+            return Some(entry.cast::<Header>());
+        }
+    }
+    None
 }
 
 /// 沿 `root` 的 MRO **由近到远**找"类字典里持有 `code` 那个函数"的类。
@@ -253,16 +276,17 @@ pub(crate) fn function_has_code(
         && unsafe { &*candidate.as_ptr().cast::<FunctionObject>() }.code() == code
 }
 
-/// **`super()`**（**零参**）✓（第 233 轮）：从**当前帧**取 `self` ✓，从 `co_qualname` 取**定义该方法的类名** ✓
-///（`A.hi` ⇒ `A` ✓，在**当前全局**里查 ✓）。
-///
-/// **快路 ⇒ 慢路**（task-6 ✓）：模块级类走的仍是"全局按名字查"的**快路** ✓（`super()` 很热 ⇒ 不能给快路加扫描）；
-/// 查不到时走**慢路**：用**当前帧的 code** 在 `type(self)` 的 MRO 里反查"类字典持有这个函数"的那个类
-/// （＝参照里 `__class__` cell 给出的**定义类** ✓）—— 函数里／嵌套定义的类不在全局里，只能这样定位 ✓。
-/// 慢路也查不到 ⇒ **保留原来的报错** ✓（不吞错 ✓）。
-///
-/// **如实说** ✗：只接**零参**形式 ✓；慢路按"函数 code 相同"认定义类 ⇒ 把同一个函数**别名**给另一个类
-/// （`B.f = A.f`）时认不出编译期那个 `__class__` cell（取 MRO 上**最近**的匹配 ✓，如实差异）。
+fn super_self(frame: &crate::Frame) -> Option<NonNull<Header>> {
+    let value = frame.local(0).ok().flatten()?;
+    if frame.cell_index(0).is_some() {
+        // SAFETY: 该槽是 cell；`frame.local` 交出的就是那个 CellObject。
+        unsafe { &*value.as_ptr().cast::<crate::cell::CellObject>() }.value()
+    } else {
+        Some(value)
+    }
+}
+
+/// 零参 `super()`：从当前帧取 `self`，并按 `co_qualname` 定位定义类（局部类走慢路）。
 pub fn super_new(
     instance: &Instance,
     _bound: Option<NonNull<Header>>,
@@ -293,8 +317,8 @@ pub fn super_new(
         found
     } else {
         // **慢路**：函数里／嵌套定义的类不在全局里 ⇒ 按"类字典持有当前 code"反查定义类。
-        let this = frame.local(0).ok().flatten();
-        match this.and_then(|value| find_defining_class(instance, code_header, value)) {
+        let this = super_self(frame);
+        match this.and_then(|value| find_defining_class(instance, code_header, value, &class_name)) {
             Some(found) => found,
             // 慢路也找不到 ⇒ **保留原来的报错**（不吞错 ✓）。
             None => {
@@ -305,7 +329,7 @@ pub fn super_new(
             }
         }
     };
-    let this = frame.local(0).ok().flatten().ok_or_else(|| {
+    let this = super_self(frame).ok_or_else(|| {
         instance.raise_builtin_error("RuntimeError", "super(): 当前帧没有第一个实参")
     })?;
     let super_type = instance.hot_type(HotId::Super).ok_or(crate::ExecError::Unsupported {
@@ -331,9 +355,8 @@ pub fn super_new(
 }
 
 
-/// **调用栈**（第 617 轮 ✓）：`CurrentFrameGuard` 装帧/卸帧时各维护一次 ✓ ⇒ `sys._getframemodulename(depth)`
-/// 能回到**调用者**那一帧 ✓。为什么需要它 ✗：`Lib/collections/__init__.py:519-527` 的 `namedtuple` 先试
-/// `_sys._getframemodulename(1)` ✓、失败才走 `_getframe(1).f_globals` ✓ —— 而我们的帧**没有** `f_globals` ✗。
+/// 执行中帧的侧车栈：`CurrentFrameGuard` 装帧/卸帧时各维护一次。`sys._getframemodulename`
+/// 现在沿 `current_frame()`／`f_back` 查；这侧车栈保留给「帧是否正在执行」的判定（`frame.clear` 等）。
 pub(crate) static FRAME_STACK: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
 
 pub(crate) fn push_frame(frame: NonNull<Header>) {
@@ -346,13 +369,6 @@ pub(crate) fn pop_frame() {
     if let Ok(mut stack) = FRAME_STACK.lock() {
         stack.pop();
     }
-}
-
-/// 取"当前正在跑的帧"下面第 `depth` 层的那一帧 ✓（`depth == 0` ⇒ 自己 ✓）。
-pub(crate) fn frame_at_depth(depth: usize) -> Option<NonNull<Header>> {
-    let stack = FRAME_STACK.lock().ok()?;
-    let index = stack.len().checked_sub(1 + depth)?;
-    NonNull::new(stack[index] as *mut Header)
 }
 
 /// **`sys._getframemodulename([depth])`** ✓（第 617 轮）：给**那一帧**的模块名 ✓（拿不到 ⇒ `None` ✓，
@@ -368,9 +384,17 @@ pub fn getframemodulename_native(
         None => 0,
     };
     let depth = usize::try_from(depth).unwrap_or(usize::MAX);
-    let Some(frame) = frame_at_depth(depth) else {
+    let Some(mut frame) = instance.current_frame() else {
         return Ok(instance.retain(instance.singletons().none()));
     };
+    for _ in 0..depth {
+        // SAFETY: frame 是当前帧／f_back 链持有的帧，存活。
+        let frame_ref = unsafe { &*frame.as_ptr().cast::<crate::frame::Frame>() };
+        match frame_ref.f_back() {
+            Some(parent) => frame = parent,
+            None => return Ok(instance.retain(instance.singletons().none())),
+        }
+    }
     // SAFETY: frame 在调用栈里，存活。
     let frame_ref = unsafe { &*frame.as_ptr().cast::<crate::frame::Frame>() };
     let namespace = frame_ref
@@ -687,49 +711,3 @@ pub fn filter_new(
     unsafe { instance.release_object(inner.as_ptr()) };
     Ok(iterator)
 }
-
-/// **`enumerate(iterable, start=0)`** ✓（第 347 轮）：**急求值** —— 返回 `(下标, 元素)` 的 **`list`** ✓。
-///
-/// **如实登记的偏差** ✗：参照返回**惰性**的 `enumerate` 对象 ✓（`type(...)` 是 `enumerate` ✓）；
-/// 本层返回列表 ✓ —— 与 `map`／`filter` 同一口径与同一理由 ✓（真惰性要**新迭代器类型** ✓，
-/// 而"把它认成迭代器"那一步会在套件上下文里抖出一条潜伏 UAF ✗，第 335／337 轮把触发点夹到过 ✓）。
-/// 上限榜上 `NameError: name 'enumerate' is not defined` × **76** 个模块 ✓。
-pub fn enumerate_new(
-    instance: &Instance,
-    _bound: Option<NonNull<Header>>,
-    args: &[NonNull<Header>],
-    _kwargs: &[(NonNull<Header>, NonNull<Header>)],
-) -> Result<NonNull<Header>, crate::ExecError> {
-    let Some(iterable) = args.first() else {
-        return Err(instance.raise_builtin_error(
-            "TypeError",
-            "enumerate() missing required argument 'iterable' (pos 1)",
-        ));
-    };
-    let start = match args.get(1) {
-        Some(value) => instance
-            .int_of(*value)
-            .and_then(|value| value.to_i64())
-            .ok_or_else(|| {
-                instance.raise_builtin_error("TypeError", "'something else' object cannot be interpreted as an integer")
-            })?,
-        None => 0,
-    };
-    // **与 `map`／`filter` 走同一处**（`iter_object` ＋ `advance_iterator` ✓）：`collect_iterable` 对
-    // **非 list／tuple 的可迭代对象**会报一条张冠李戴的消息 ✗（`bytes(<可迭代>)：只接线了 list／tuple` ✓
-    // —— 与 `bytes` 毫无关系 ✓，第 338 轮做 `filter` 时撞过同一处 ✓），而 `advance_iterator` 接的
-    // 是**迭代协议** ✓ ⇒ 字符串／生成器／`range` 都能摊 ✓。返回的每项是**新引用** ✓ ⇒ 直接交给元组 ✓。
-    let inner = instance.iter_object(*iterable)?;
-    let mut items: Vec<NonNull<Header>> = Vec::new();
-    let mut index = start;
-    while let Some(value) = instance.advance_iterator(inner)? {
-        let counter = instance.new_int(index);
-        let pair = instance.new_tuple(vec![counter, value]);
-        items.push(pair);
-        index += 1;
-    }
-    // SAFETY: inner 由本函数持有 ⇒ 用完交还实例 ✓。
-    unsafe { instance.release_object(inner.as_ptr()) };
-    Ok(instance.new_list(items))
-}
-

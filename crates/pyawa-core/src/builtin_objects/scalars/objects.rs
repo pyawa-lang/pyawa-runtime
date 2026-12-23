@@ -276,7 +276,9 @@ pub unsafe fn bytes_getattr(
 ) -> Option<NonNull<Header>> {
     // **字节版覆盖** ✓（第 688 轮）：共享表里的 `translate` 是 **`str` 口径** ✗（收码点映射表 ✓），
     // `bytes`／`bytearray` 要的是**长度 256 的字节表** ✓ ⇒ 这里先换掉 ✓。
-    let handler = if name == "translate" {
+    let handler = if name == "__mod__" {
+        Some(crate::executor::bytes_mod_native as NativeFn)
+    } else if name == "translate" {
         Some(bytes_translate_native as NativeFn)
     } else {
         str_method_native(name)
@@ -524,6 +526,8 @@ pub unsafe fn bytearray_getattr(
         // `__iter__`：**借用 `bytes` 的迭代器** ✓（`iter(bytearray)` 在参照里给 `bytearray_iterator` ✗ ——
         // 我们给 `bytes_iterator` ✓，**如实记**这一处偏离 ✗；对 `re` 的用法无差别 ✓）。
         "__iter__" => bytearray_iter_native,
+        "__mod__" => crate::executor::bytes_mod_native,
+        "copy" => super::bytearray_copy::bytearray_copy_native,
         "append" => bytearray_append_native,
         "extend" => bytearray_extend_native,
         _ => return None,
@@ -684,6 +688,9 @@ pub(crate) fn bytearray_extend_native(
         return Err(crate::ExecError::Unsupported { opcode: 0, what: "bytearray.extend 拿到了别的类型" });
     };
     let value = args.first().copied().ok_or(crate::ExecError::Unsupported { opcode: 0, what: "bytearray.extend 要一个实参" })?;
+    // 参照的 `bytearray.extend` 同样先问 length hint（round 41）：用户 `__len__`／
+    // `__length_hint__` 抛的非 `TypeError` 要原样冒出来（`test_iterlen.test_issue1242657`）。
+    crate::executor::length_hint_precheck(instance, value)?;
     // **缓冲协议快路**（round 91，性能修 ✗）：`Lib/_pyio.py` 的 `BufferedWriter.write` 是
     // `self._write_buf.extend(memoryview(b))` ✓ —— 先前走 `sequence_items` 的**通用迭代**
     // （逐元素走 Python 协议）⇒ 100 KB 要 0.27 s ✗（`test_bufio` 因此 >200 s、超出调查器超时 ✓）。

@@ -363,6 +363,16 @@ impl DequeObject {
         self.items.borrow().len()
     }
 
+    /// **结构变更计数**（round 41）：迭代器据此检测 `deque mutated during iteration`。
+    pub fn version(&self) -> u64 {
+        self.version.get()
+    }
+
+    /// 结构变更时调用（`d[i] = v` 的单元素替换不走它，参照实测不打断迭代）。
+    pub fn bump_version(&self) {
+        self.version.set(self.version.get().wrapping_add(1));
+    }
+
     /// **按位置取元素**（**借用**；越界给 `None`）——`deque[i]` 的下标读走它 ✓。
     pub fn item(&self, position: usize) -> Option<NonNull<Header>> {
         self.items.borrow().get(position).copied()
@@ -385,6 +395,7 @@ impl DequeObject {
     /// **设置 `maxlen` 并按需裁掉头部**（round 114）：`deque([1,2,3], maxlen=2)` 的关键字
     /// 在 `__init__` 里才拿到（`NewFn` 没有关键字一路 ✗）⇒ 设完要把超出的头部丢掉 ✓。
     pub fn set_raw_maxlen(&self, instance: &Instance, maxlen: usize) {
+        self.bump_version();
         self.maxlen.set(maxlen);
         let mut items = self.items.borrow_mut();
         while items.len() > maxlen {
@@ -396,6 +407,7 @@ impl DequeObject {
 
     /// 末尾压入（**接管**一份引用 ✓）；超过 `maxlen` 时从另一端丢一个 ✓（丢了就释放 ✓）。
     pub fn push_back(&self, instance: &Instance, value: NonNull<Header>) {
+        self.bump_version();
         let mut items = self.items.borrow_mut();
         items.push(value);
         if items.len() > self.maxlen.get() {
@@ -407,6 +419,7 @@ impl DequeObject {
 
     /// 头部压入（同上 ✓）。
     pub fn push_front(&self, instance: &Instance, value: NonNull<Header>) {
+        self.bump_version();
         let mut items = self.items.borrow_mut();
         items.insert(0, value);
         if items.len() > self.maxlen.get() {

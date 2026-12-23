@@ -175,6 +175,19 @@ impl Instance {
 
 
         );
+        // **真实 weakref.proxy 类型**（round 72）：复用 WeakRefObject 布局；str/repr/getattr/call 槽。
+        let proxy_type = self.alloc_type_raw(
+            "ProxyType",
+            core::mem::size_of::<crate::builtin_objects::WeakRefObject>(),
+            crate::builtin_objects::WeakRefObject::slots()
+                .with_new(crate::builtin_objects::weakref_new)
+                .with_getattr(crate::builtin_objects::proxy_getattr)
+                .with_setattr(crate::builtin_objects::proxy_setattr)
+                .with_str(crate::builtin_objects::proxy_str)
+                .with_repr(crate::builtin_objects::proxy_repr)
+                .with_call(crate::builtin_objects::proxy_call),
+        );
+        assert!(self.register_bases(proxy_type, vec![object_type]).is_some(), "ProxyType 的基类是 object");
 
 
 
@@ -373,6 +386,20 @@ impl Instance {
             "filter",
             core::mem::size_of::<crate::builtin_objects::ItStateObject>(),
             crate::builtin_objects::ItStateObject::slots(),
+        );
+        let enumerate_type = self.alloc_type_raw(
+            "enumerate",
+            core::mem::size_of::<crate::builtin_objects::ItStateObject>(),
+            crate::builtin_objects::ItStateObject::slots()
+                .with_new(crate::builtin_objects::enumerate_construct),
+        );
+        assert!(
+            self.register_bases(
+                enumerate_type,
+                vec![self.hot_type(HotId::Object).expect("object 已登记")]
+            )
+            .is_some(),
+            "enumerate 的基类是 object"
         );
 
         // **`range_iterator`** ✓（第 228 轮）：`range()` 的**常规**那一支 ✓（参照的名字 ✓）。
@@ -605,7 +632,8 @@ impl Instance {
             core::mem::size_of::<FunctionObject>(),
             FunctionObject::slots()
                 .with_repr(crate::builtin::function::function_repr)
-                .with_getattr(crate::builtin::function::function_getattr),
+                .with_getattr(crate::builtin::function::function_getattr)
+                .with_new(crate::builtin_objects::function_construct),
         );
         // **函数也有 `__dict__`** ✓（第 194 轮：CPython 里函数可挂任意属性 ✓ —— importlib 一带真的会设 ✓，
         // 第 193 轮那条 `'function' object has no attribute '__name__' and no __dict__ ...` 就是它缺 ✓）。

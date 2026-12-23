@@ -164,6 +164,18 @@ impl Emitter {
                 2 * (index + 1) + 2,
                 true,
             );
+            // 内层清理块尾段／层清理抛错 ⇒ 下一层清理块。
+            if index > 0 {
+                let next_cleanup = self.unit.code.len();
+                self.record_exception(cleanup_ends[index], next_cleanup, next_cleanup, self.handler_depth + 2 * index, true);
+            }
+        }
+        // 内层正常 `__exit__` 调用抛错 ⇒ 下一层清理块。
+        for index in 1..count {
+            let (start, end) = plan.exit_call_ranges[index];
+            if end > start {
+                self.record_exception(start, end, cleanup_starts[index - 1], self.handler_depth + 2 * index, true);
+            }
         }
         Ok(terminated)
     }
@@ -423,14 +435,17 @@ impl Emitter {
             let mut regions = cleanup.async_regions.clone();
             regions.sort_unstable();
             let mut cursor = cleanup.region_start;
+            // 保护区内栈上留着「旧目标值 × slots.len() ＋ 容器」；异常表深度必须全部保留，
+            // 否则多目标（如 `for k, v in …`）展开时少一格，清理块会以缺栈状态执行（StackUnderflow）。
+            let keep = self.handler_depth + cleanup.slots.len() + 1;
             for (start, end) in regions {
                 if start > cursor {
-                    self.record_exception(cursor, start.min(cleanup.region_end), target, self.handler_depth + 2, false);
+                    self.record_exception(cursor, start.min(cleanup.region_end), target, keep, false);
                 }
                 cursor = cursor.max(end);
             }
             if cursor < cleanup.region_end {
-                self.record_exception(cursor, cleanup.region_end, target, self.handler_depth + 2, false);
+                self.record_exception(cursor, cleanup.region_end, target, keep, false);
             }
         }
         Ok(())
@@ -655,6 +670,18 @@ impl Emitter {
                     self.mark_label(label);
                 }
                 return Ok(outcome);
+            }
+            if jump_if_true {
+                // **真极性 `or`**（round 43，最小复现：循环体最后一条 `if` 无 else 走
+                // 反转发射，条件里含 `(a or b)`）：每个操作数为真都该跳 `target`，
+                // 为假才继续下一个。旧路径把非末操作数为真送到 `fresh`（本子式之后 ⇒
+                // 整体落到"条件为假"的回边）⇒ `_py_warnings` 的过滤器循环永远不 `break`
+                // （`warnings.simplefilter('ignore', ...)` 失效、warning 重复）。
+                for inner in &values[..values.len() - 1] {
+                    self.emit_test_bare(inner, true, target, None)?;
+                }
+                let last = values.last().expect("`or` 至少一个操作数");
+                return self.emit_test_bare(last, true, target, cleanup);
             }
             let fresh = self.new_label();
             for inner in &values[..values.len() - 1] {

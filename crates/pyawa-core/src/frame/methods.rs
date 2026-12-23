@@ -110,31 +110,6 @@ impl Frame {
     ///（实测 3.14：`type(frame.f_locals).__name__` ⇒ **`dict`** ✓）。
     ///
     /// **如实说** ✗：只收 `co_varnames` 里**已绑定**的那些 ✓（`cellvars`／`freevars` 随后补 ✓）。
-    pub fn locals_snapshot(&self, instance: &Instance) -> NonNull<Header> {
-        // **模块／类帧** ✓：`f_locals` **就是那个命名空间** ✓（实测参照在模块级给 10 项 ⇒ 不是空表 ✓）。
-        if let Some(namespace) = self.namespace() {
-            // SAFETY: 命名空间由帧持有 ✓，这里新增一份引用交给调用方 ✓。
-            unsafe { instance.incref_object(namespace.as_ptr()) };
-            return namespace;
-        }
-        let dict = instance.new_dict();
-        let Some(code_header) = self.code() else {
-            return dict;
-        };
-        // SAFETY: code 由帧持有，存活。
-        let code = unsafe { &*code_header.as_ptr().cast::<crate::CodeObject>() };
-        // **localsplus 全表**（round 83）：除了 `co_varnames` 还要收 **cell/free 槽** ✓
-        // —— 参照的 `f_locals` 快照含闭包槽（`test_frame.test_closure_with_inline_comprehension`
-        // 的 `KeyError: 'k'` 就是漏了 cellvar ✓）。
-        for slot in 0..self.kinds().len() {
-            if let Ok(Some(value)) = self.local(slot) {
-                let name = crate::executor::format::localsplus_name(code, slot);
-                instance.dict_set(dict, &name, value);
-            }
-        }
-        dict
-    }
-
     pub fn slots() -> Slots {
         Slots::new(Self::dealloc)
             .with_traverse(frame_traverse)

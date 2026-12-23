@@ -107,12 +107,8 @@ pub(super) fn construct_type_callable(
         })
         .unwrap_or(false)
         || instance
-            .type_lookup_owner(class, "__new__")
-            .map(|(owner, _)| {
-                Some(owner) != instance.hot_type(HotId::Object)
-                    && Some(owner) != instance.hot_type(HotId::List)
-            })
-            .unwrap_or(false);
+            .type_lookup(class, "__new__")
+            .is_some_and(|found| !crate::builtin_objects::is_default_new(instance, found));
     if list_like && !kwargs.is_empty() && !user_constructor {
         for argument in args {
             release(instance, argument);
@@ -141,6 +137,62 @@ pub(super) fn construct_type_callable(
             "bool() takes no keyword arguments",
         ));
     }
+    let set_like = instance
+        .hot_type(HotId::Set)
+        .is_some_and(|set_type| instance.is_subtype(class, set_type));
+    let frozen_like = instance
+        .hot_type(HotId::FrozenSet)
+        .is_some_and(|frozen_type| instance.is_subtype(class, frozen_type));
+    let keywordless_name = if set_like {
+        Some("set")
+    } else if frozen_like {
+        Some("frozenset")
+    } else {
+        None
+    };
+    // set 子类只有**自定义 `__init__`** 才放行关键字（否则继承的 set.__init__ 会拒绝）；
+    // frozenset 的 `__init__` 宽松 ⇒ 自定义 `__init__` 或 `__new__` 都放行。
+    let set_user_init = instance
+        .type_lookup_owner(class, "__init__")
+        .is_some_and(|(owner, _)| Some(owner) != instance.hot_type(HotId::Object));
+    if let Some(name) = keywordless_name {
+        let allow_keywords = if set_like {
+            set_user_init
+        } else {
+            user_constructor
+        };
+        if !kwargs.is_empty() && !allow_keywords {
+            for argument in args {
+                release(instance, argument);
+            }
+            for (key, value) in kwargs {
+                release(instance, key);
+                release(instance, value);
+            }
+            return Err(raise_builtin(
+                instance,
+                "TypeError",
+                &format!("{name}() takes no keyword arguments"),
+            ));
+        }
+    }
+    let float_like = instance
+        .hot_type(HotId::Float)
+        .is_some_and(|float_type| instance.is_subtype(class, float_type));
+    if float_like && !kwargs.is_empty() && !user_constructor {
+        for argument in args {
+            release(instance, argument);
+        }
+        for (key, value) in kwargs {
+            release(instance, key);
+            release(instance, value);
+        }
+        return Err(raise_builtin(
+            instance,
+            "TypeError",
+            "float() takes no keyword arguments",
+        ));
+    }
     // **覆写优先、槽兜底**（第 605 轮真 bug 修 ✗）：参照的 `type.__call__` 只做
     // `cls.__new__(cls, *args)` ✓ —— 槽只是"C 层默认实现" ✓ ⇒ 有 Python 级 `__new__` 覆写时
     // **不能先调槽** ✗（否则 `class N(int)` 覆写 `__new__(cls, value, name)` 时槽先吃全部实参 ✓
@@ -165,9 +217,59 @@ pub(super) fn construct_type_callable(
             }
         })
         .filter(|found| !crate::builtin_objects::is_default_new(instance, *found));
+    // **`int` 的 `base=` 关键字**（round 54）：默认构造器只收 `base`，且必须同时给位置串；
+    // 其余关键字按参照报 unexpected keyword。`base` 映射成第二个位置实参给 `new` 槽。
+    let int_like = instance
+        .hot_type(HotId::Int)
+        .is_some_and(|int_type| instance.is_subtype(class, int_type))
+        && !instance
+            .hot_type(HotId::Bool)
+            .is_some_and(|bool_type| instance.is_subtype(class, bool_type));
+    let mut slot_args: Option<Vec<NonNull<Header>>> = None;
+    if int_like && override_new.is_none() {
+        let mut base_argument: Option<NonNull<Header>> = None;
+        let mut error_message: Option<String> = None;
+        for (key, value) in &kwargs {
+            let name = instance.text_of(*key);
+            if name.as_deref() == Some("base") {
+                base_argument = Some(*value);
+            } else {
+                error_message = Some(format!(
+                    "int() got an unexpected keyword argument '{}'",
+                    name.map(str::to_owned)
+                        .unwrap_or_else(|| instance.type_name(instance.type_of(*key)))
+                ));
+                break;
+            }
+        }
+        if error_message.is_none() {
+            let total = args.len() + if base_argument.is_some() { 1 } else { 0 };
+            if total > 2 {
+                error_message = Some(format!("int() takes at most 2 arguments ({total} given)"));
+            } else if base_argument.is_some() && args.is_empty() {
+                error_message = Some("int() missing string argument".to_owned());
+            }
+        }
+        if let Some(message) = error_message {
+            for argument in args {
+                release(instance, argument);
+            }
+            for (key, value) in kwargs {
+                release(instance, key);
+                release(instance, value);
+            }
+            return Err(raise_builtin(instance, "TypeError", &message));
+        }
+        if let Some(base) = base_argument {
+            let mut mapped = args.to_vec();
+            mapped.push(base);
+            slot_args = Some(mapped);
+        }
+    }
+    let new_args = slot_args.as_deref().unwrap_or(args.as_slice());
     // SAFETY: 槽位由类型提供，契约见 `NewFn`。
     let created_from_slot: Option<NonNull<Header>> = if override_new.is_none() {
-        Some(match unsafe { new_slot(class, &args, instance) } {
+        Some(match unsafe { new_slot(class, new_args, instance) } {
         Ok(created) => created,
         // `OM-11` 扩（裁决）：失败由**槽位**给原因，这里**直接透传**（不再由调用点猜
         // "cannot create '<类名>' instances" 那句话）

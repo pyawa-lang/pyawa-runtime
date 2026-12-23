@@ -115,6 +115,7 @@ pub use coverage::{AnnotationCoverage, AnnotationTally};
 mod api;
 pub(crate) use api::*;
 pub use api::{Mode, CheckTier, Constant, CompiledUnit, CompileError, INTERACTIVE_DISPLAY_HOOK, compile_interactive, compile, Diagnostic, check_source, HostFunctionSignature, compile_with_host_functions, parse_type_expression, annotation_coverage};
+pub(crate) use api::compile_interactive_checked;
 mod scopes;
 pub(crate) use scopes::*;
 mod folding;

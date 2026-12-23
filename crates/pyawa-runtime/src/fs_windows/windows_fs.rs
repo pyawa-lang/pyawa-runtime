@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: 2026 hyhpdyr
 // SPDX-License-Identifier: MIT OR Apache-2.0
+use super::device::{is_windows_device_name, windows_device_path};
 use super::*;
 pub(crate) const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
 /// `FILE_FLAG_OPEN_REPARSE_POINT`（Win32 `0x0020_0000`）：打开**链接自身**（`lutime` 用）。
@@ -410,6 +411,8 @@ pub(crate) extern "C" fn fs_open(
             return CapStatus::Machine;
         }
     };
+    let device_path = windows_device_path(&path);
+    let is_device = device_path.is_some();
     let mut options = std::fs::OpenOptions::new();
     let access = flags & 3;
     let read = access == open_flag::RDONLY || access == open_flag::RDWR;
@@ -418,15 +421,19 @@ pub(crate) extern "C" fn fs_open(
     if flags & open_flag::APPEND != 0 {
         options.append(true);
     }
-    if flags & open_flag::TRUNC != 0 {
-        options.truncate(true);
+    // Windows 设备（尤其 `open(os.devnull, "w")` 的 `NUL`）不接受
+    // `CREATE_ALWAYS`／`TRUNCATE_EXISTING`；参照对设备也不带这两个创建语义。
+    if !is_device {
+        if flags & open_flag::TRUNC != 0 {
+            options.truncate(true);
+        }
+        if flags & open_flag::CREAT != 0 {
+            options.create(true);
+        }
+        // 打开**目录**句柄必需（`listdir` 的 ABI 收目录句柄；见模块文档第 2 条）。
+        options.custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
     }
-    if flags & open_flag::CREAT != 0 {
-        options.create(true);
-    }
-    // 打开**目录**句柄必需（`listdir` 的 ABI 收目录句柄；见模块文档第 2 条）。
-    options.custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
-    match options.open(&path) {
+    match options.open(device_path.as_deref().unwrap_or(&path)) {
         Ok(file) => {
             // SAFETY: provider 状态由 `vtable()` 的 `state` 给出，且比 vtable 活得久。
             let provider = unsafe { &*(state as *const WindowsFs) };
@@ -723,6 +730,13 @@ pub(crate) extern "C" fn fs_readlink(
             return CapStatus::Machine;
         }
     };
+    // 设备不是符号链接；返回 EINVAL 让路径解析把它当普通段（Windows `read_link` 对
+    // `NUL` 会报访问拒绝，导致 `open(os.devnull)` 在解析阶段就失败）。
+    if is_windows_device_name(&path) {
+        // SAFETY: 出参由调用方提供。
+        unsafe { *errno_out = fallback_errno("EINVAL") };
+        return CapStatus::Machine;
+    }
     match std::fs::read_link(&path) {
         Ok(target) => {
             let bytes = guest_name_of_host(&target);

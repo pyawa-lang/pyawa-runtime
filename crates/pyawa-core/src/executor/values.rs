@@ -91,12 +91,15 @@ pub(crate) fn values_equal_at(
             _ => false,
         });
     }
+    if let Some(ordering) = mixed_float_ordering(instance, left, right) {
+        return Ok(ordering == Some(core::cmp::Ordering::Equal));
+    }
     let (left_number, right_number) = (
         numeric_payload(instance, left),
         numeric_payload(instance, right),
     );
     if let (Some(a), Some(b)) = (left_number, right_number) {
-        // *临时*：整数与浮点比时按 f64 走（超大整数与浮点混用时会有精度话题，随协议槽位收口）
+        // 其余数值按 f64 比（混合 int/float 已在上面精确处理）。
         return Ok(a == b);
     }
     // **`bytes`／`bytearray`（含子类）按字节内容相等** ✓（round 100）：参照 `bytearray(b"ab") ==
@@ -268,6 +271,64 @@ pub(crate) fn values_equal_at(
         return Ok(equal);
     }
 
+    // **code 对象按值比**（round 43）：CPython 的 code richcompare 比 `co_*` 全部可见字段
+    // （含嵌套常量里的 code 对象）。`test_codeop.test_valid` 用 `==` 比较两次编译产物。
+    if let Some(code_type) = instance.hot_type(HotId::CodeObject) {
+        if instance.is_subtype(left_type, code_type)
+            && instance.is_subtype(right_type, code_type)
+        {
+            // SAFETY: 两侧类型已确认是 CodeObject（含子类，若有）。
+            let a = unsafe { &*left.as_ptr().cast::<crate::CodeObject>() };
+            let b = unsafe { &*right.as_ptr().cast::<crate::CodeObject>() };
+            if a.name() != b.name()
+                || a.qualname() != b.qualname()
+                || a.filename() != b.filename()
+                || a.firstlineno() != b.firstlineno()
+                || a.stacksize() != b.stacksize()
+                || a.nlocals() != b.nlocals()
+                || a.argcount() != b.argcount()
+                || a.posonlyargcount() != b.posonlyargcount()
+                || a.kwonlyargcount() != b.kwonlyargcount()
+                || a.flags() != b.flags()
+                || a.cellvars() != b.cellvars()
+                || a.freevars() != b.freevars()
+                || a.code() != b.code()
+                || a.exceptiontable() != b.exceptiontable()
+                || a.positions() != b.positions()
+            {
+                return Ok(false);
+            }
+            if a.name_count() != b.name_count() {
+                return Ok(false);
+            }
+            for index in 0..a.name_count() {
+                if a.name_at(index) != b.name_at(index) {
+                    return Ok(false);
+                }
+            }
+            for index in 0..a.nlocals() {
+                if a.varname(index) != b.varname(index) {
+                    return Ok(false);
+                }
+            }
+            if a.const_count() != b.const_count() {
+                return Ok(false);
+            }
+            for index in 0..a.const_count() {
+                match (a.constant(index), b.constant(index)) {
+                    (Some(left_const), Some(right_const)) => {
+                        if !values_equal_at(instance, left_const, right_const, depth + 1)? {
+                            return Ok(false);
+                        }
+                    }
+                    (None, None) => {}
+                    _ => return Ok(false),
+                }
+            }
+            return Ok(true);
+        }
+    }
+
     // **`dict` 按值比**（实测）：长度相等 ＋ 每个键在右边**按键值相等**找到、且对应值递归相等。
     if subtype_of(left_type, HotId::Dict) && subtype_of(right_type, HotId::Dict) {
         // SAFETY: 类型身份已确认。
@@ -322,12 +383,10 @@ pub(crate) fn values_equal_at(
             _ => Ok(false),
         };
     }
-    // **`set`／`frozenset`**：同族（含跨 `set`／`frozenset`——Python 允许，`{1} == frozenset({1})`
+    // **`set`／`frozenset`**：同族（含子类，含跨 `set`／`frozenset`——Python 允许，`{1} == frozenset({1})`
     // 为真）时"长度相等 ＋ 左的每一项在右里找得到"（双向包含由长度 ＋ 单向包含推出）。
-    let set_type = instance.hot_type(HotId::Set);
-    let frozen_type = instance.hot_type(HotId::FrozenSet);
-    let left_is_set = Some(left_type) == set_type || Some(left_type) == frozen_type;
-    let right_is_set = Some(right_type) == set_type || Some(right_type) == frozen_type;
+    let left_is_set = instance.hot_subtype_of_any(left_type, &[HotId::Set, HotId::FrozenSet]);
+    let right_is_set = instance.hot_subtype_of_any(right_type, &[HotId::Set, HotId::FrozenSet]);
     if left_is_set && right_is_set {
         // SAFETY: 类型身份已确认（两种集合在实现上是同一个载荷）。
         let (a, b) = unsafe {
@@ -529,7 +588,7 @@ pub(crate) fn exact_int_equal(
 }
 
 /// 带**原生递归深度**的 `key_hash_checked`（`tuple`／`weakref` 目标链；A-0）。
-fn key_hash_checked_at(
+pub(crate) fn key_hash_checked_at(
     instance: &Instance,
     object: NonNull<Header>,
     depth: usize,
@@ -590,17 +649,6 @@ fn key_hash_checked_at(
             None => return Ok(Some(mix64(object.as_ptr() as usize as u64))),
         }
     }
-    // 不可哈希的容器（参照 `dict` 也拒它们当键）⇒ `None`（线性兜底；正常路径到不了 ✓）。
-    if [HotId::List, HotId::Dict, HotId::Set, HotId::ByteArray]
-        .into_iter()
-        .any(|id| {
-            instance
-                .hot_type(id)
-                .is_some_and(|base| instance.is_subtype(ty, base))
-        })
-    {
-        return Ok(None);
-    }
     // **用户 `__hash__`**（round 70）：参照的容器哈希就是 `hash(对象)` ✓ —— 先前"其余按身份" ✗
     // ⇒ `{'halibut', HalibutProxy()}`（`HalibutProxy.__hash__` 返回 `hash('halibut')` ✓）里两项
     // 桶不同 ⇒ 去重失败 ✗（`test_numeric_tower.test_hash_normalization` 实测 2 != 1 ✓）。
@@ -611,7 +659,7 @@ fn key_hash_checked_at(
         .hot_type(HotId::Object)
         .and_then(|object_type| instance.type_lookup(object_type, "__hash__"));
     let own_hash = instance.type_lookup(ty, "__hash__");
-    if let Some(hasher) = own_hash.filter(|found| Some(*found) != object_hash) {
+    if let Some(hasher) = own_hash.filter(|found| *found != instance.singletons().none() && Some(*found) != object_hash) {
         if instance.hot_type_is(HotId::Type, ty) {
             // 类型对象的 `__hash__` 是**元类**的 —— 交给身份兜底（与既有行为一致 ✓）。
         } else {
@@ -638,6 +686,24 @@ fn key_hash_checked_at(
             }
             return Ok(None);
         }
+    }
+    if own_hash == Some(instance.singletons().none()) { return Ok(None); }
+    // 不可哈希的容器（参照 `dict` 也拒它们当键）⇒ `None`（线性兜底；正常路径到不了 ✓）。
+    if [HotId::List, HotId::Dict, HotId::Set, HotId::ByteArray]
+        .into_iter()
+        .any(|id| {
+            instance
+                .hot_type(id)
+                .is_some_and(|base| instance.is_subtype(ty, base))
+        })
+    {
+        return Ok(None);
+    }
+    if instance
+        .hot_type(HotId::FrozenSet)
+        .is_some_and(|base| instance.is_subtype(ty, base))
+    {
+        return crate::executor::frozenset_hash::frozenset_hash(instance, object, depth);
     }
     // **宿主 `__hash__`**（`PLAN` §12.12 oracle）：`attribute_lookup` 会在类型 MRO 命中
     // `object.__hash__` 后停止、永远走不到宿主回退 ⇒ 这里先直接问宿主钩子（`AB-75` 读序）。
@@ -686,6 +752,31 @@ pub(crate) fn is_iterator_type(instance: &Instance, ty: NonNull<TypeObject>) -> 
 /// **A-0**：内部容器递归超过 `recursion_limit` ⇒ `Err(RecursionError)`（可捕获；不再让原生栈
 /// 溢出 abort）。调用方**必须**传播这个错误，**禁止**当成 `false` 吞掉（否则环状容器会"静默不等"）。
 #[inline]
+/// 任一操作数是 float 时的精确排序：`None` 表示不是 float 比较，`Some(None)` 表示 NaN。
+pub(crate) fn mixed_float_ordering(
+    instance: &Instance,
+    left: NonNull<Header>,
+    right: NonNull<Header>,
+) -> Option<Option<core::cmp::Ordering>> {
+    let left_float = instance.float_value(left);
+    let right_float = instance.float_value(right);
+    if let (Some(float), Some(integer)) = (left_float, instance.int_of(right)) {
+        return Some(
+            integer
+                .to_bigint()
+                .cmp_f64(float)
+                .map(|ordering| ordering.reverse()),
+        );
+    }
+    if let (Some(integer), Some(float)) = (instance.int_of(left), right_float) {
+        return Some(integer.to_bigint().cmp_f64(float));
+    }
+    match (left_float, right_float) {
+        (Some(a), Some(b)) => Some(a.partial_cmp(&b)),
+        _ => None,
+    }
+}
+
 pub fn values_equal_public(
     instance: &Instance,
     left: NonNull<Header>,

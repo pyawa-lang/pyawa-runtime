@@ -18,6 +18,12 @@ pub(crate) fn advance_dedicated(
     if instance.hot_type_is(HotId::Reversed, ty) {
         return Some(advance_reversed(instance, iterator, opcode));
     }
+    if instance.hot_type_is(HotId::DequeIterator, ty) {
+        return Some(advance_deque_iterator(instance, iterator, opcode));
+    }
+    if instance.hot_type_is(HotId::DequeReverseIterator, ty) {
+        return Some(advance_deque_reverse_iterator(instance, iterator, opcode));
+    }
     if instance.hot_type_is(HotId::Count, ty) {
         return Some(advance_count(instance, iterator, opcode));
     }
@@ -54,6 +60,9 @@ pub(crate) fn advance_dedicated(
     }
     if instance.hot_type_is(HotId::Filter, ty) {
         return Some(advance_filter(instance, iterator, opcode, depth));
+    }
+    if instance.hot_type_is(HotId::Enumerate, ty) {
+        return Some(advance_enumerate(instance, iterator, opcode, depth));
     }
     if instance.hot_type_is(HotId::ZipLongest, ty) {
         return Some(advance_zip_longest(instance, iterator, opcode, depth));
@@ -569,6 +578,18 @@ pub(crate) fn advance_iterator_at(
     if object.is_exhausted() {
         return Ok(None);
     }
+    // **set 的长度守卫**（round 41）：参照里迭代中改变 set 大小 ⇒ 下一次推进报
+    // `RuntimeError: Set changed size during iteration`，并把迭代器永久耗尽。
+    if instance.hot_type_is(HotId::SetIterator, ty) {
+        let set_length = instance.length_of(object.target()).unwrap_or(0);
+        if object.length_changed(set_length) {
+            object.mark_exhausted();
+            return Err(instance.raise_builtin_error(
+                "RuntimeError",
+                "Set changed size during iteration",
+            ));
+        }
+    }
     let target = object.target();
     let index = object.index();
     let dict_iterator = instance.hot_type_is(HotId::DictValueIterator, ty)
@@ -646,44 +667,6 @@ pub(crate) fn call_next_method(
     let result = call_value(instance, method, &[], &[]);
     release(instance, method);
     result
-}
-
-/// `list_reverseiterator` 的推进分支（从 `advance_iterator` 原样搬来）。
-pub(crate) fn advance_list_reverseiterator(instance: &Instance, iterator: NonNull<Header>, _opcode: u8) -> Result<Option<NonNull<Header>>, ExecError> {
-        // **反向遍历** ✓（第 227 轮）：`index` 存"**下一个要取的下标 ＋ 1**" ✓ ⇒ `0` ＝ 取完 ✓
-        //（空表 ⇒ 初值 0 ⇒ 立刻耗尽 ✓，不必另设哨兵 ✓）。
-        // SAFETY: 类型身份刚确认。
-        let state = unsafe { &*iterator.as_ptr().cast::<IteratorObject>() };
-        let index = state.index.get();
-        if index == 0 {
-            return Ok(None);
-        }
-        state.index.set(index - 1);
-        // SAFETY: target 由本对象持有一份引用，存活。
-        let target = state.target;
-        let list = unsafe { &*target.as_ptr().cast::<crate::builtin_objects::ListObject>() };
-        let value = list.items()[index - 1];
-        // SAFETY: value 由列表持有，这里新增一份引用交给调用方。
-        unsafe { instance.incref_object(value.as_ptr()) };
-        return Ok(Some(value));
-}
-
-/// `reversed` 的推进分支（从 `advance_iterator` 原样搬来）。
-pub(crate) fn advance_reversed(instance: &Instance, iterator: NonNull<Header>, _opcode: u8) -> Result<Option<NonNull<Header>>, ExecError> {
-        // **通用反向迭代** ✓（第 727 轮）：序列协议 `x[index]` ✓；`index` 是"下一个要取的下标 ＋ 1" ✓。
-        // SAFETY: 类型身份刚确认。
-        let state = unsafe { &*iterator.as_ptr().cast::<IteratorObject>() };
-        let index = state.index.get();
-        if index == 0 {
-            return Ok(None);
-        }
-        state.index.set(index - 1);
-        let target = state.target;
-        let key = instance.new_int((index - 1) as i64);
-        // **`x[i]` 的同一处实现** ✓（内建序列与 `__getitem__` 都认 ✓）。
-        let result = crate::executor::subscript::subscript_read(instance, target, key);
-        release(instance, key);
-        return result.map(Some);
 }
 
 /// `count` 的推进分支（从 `advance_iterator` 原样搬来）。

@@ -41,13 +41,7 @@ fn proxy_native(
     args: &[NonNull<Header>],
     _kwargs: &[(NonNull<Header>, NonNull<Header>)],
 ) -> Result<NonNull<Header>, ExecError> {
-    let Some(target) = args.first() else {
-        return Err(instance.raise_builtin_error(
-            "TypeError",
-            "proxy expected at least 1 argument, got 0",
-        ));
-    };
-    Ok(instance.retain(*target))
+    pyawa_core::proxy_create(instance, args)
 }
 
 /// `getweakrefcount(obj)`：指向 `obj` 的弱引用数 ✓（round 59：真弱引用登记表 ✓）。
@@ -110,12 +104,37 @@ pub fn build(instance: &Instance) -> NonNull<Header> {
         instance.retain(weakref_type.cast());
         instance.dict_set(namespace, "ref", weakref_type.cast());
     }
-    // **`ProxyType`／`CallableProxyType`／`ReferenceType`**：本层没有真正的代理对象 ⇒ 一律给
-    // **`weakref` 类型** ✓（`weakref.py` 只把它们放成元组做 `isinstance` 一类的事 ✓；如实登记 ✓）。
-    for name in ["ProxyType", "CallableProxyType", "ReferenceType"] {
-        if let Some(weakref_type) = instance.type_named("weakref") {
-            instance.retain(weakref_type.cast());
-            instance.dict_set(namespace, name, weakref_type.cast());
+    // **`ProxyType`／`CallableProxyType`** 指向真实代理类型；`ReferenceType` 是 weakref 类型。
+    for name in ["ProxyType", "CallableProxyType"] {
+        if let Some(proxy_type) = instance.type_named("ProxyType") {
+            instance.retain(proxy_type.cast());
+            instance.dict_set(namespace, name, proxy_type.cast());
+        }
+    }
+    if let Some(weakref_type) = instance.type_named("weakref") {
+        instance.retain(weakref_type.cast());
+        instance.dict_set(namespace, "ReferenceType", weakref_type.cast());
+    }
+    if let Some(proxy_type) = instance.type_named("ProxyType") {
+        // CPython 的代理不可哈希（test_proxy_hash）。
+        instance.set_type_attribute(proxy_type, "__hash__", instance.singletons().none());
+        for (name, handler) in [
+            ("__setattr__", pyawa_core::proxy_dunder_setattr as NativeFn),
+            ("__delattr__", pyawa_core::proxy_dunder_delattr as NativeFn),
+            ("__eq__", pyawa_core::proxy_dunder_eq as NativeFn),
+            ("__ne__", pyawa_core::proxy_dunder_ne as NativeFn),
+            ("__dir__", pyawa_core::proxy_dunder_dir as NativeFn),
+            ("__bytes__", pyawa_core::proxy_dunder_bytes as NativeFn),
+            ("__iter__", pyawa_core::proxy_dunder_iter as NativeFn),
+            ("__next__", pyawa_core::proxy_dunder_next as NativeFn),
+            ("__floordiv__", pyawa_core::proxy_dunder_floordiv as NativeFn),
+            ("__ifloordiv__", pyawa_core::proxy_dunder_ifloordiv as NativeFn),
+            ("__matmul__", pyawa_core::proxy_dunder_matmul as NativeFn),
+            ("__rmatmul__", pyawa_core::proxy_dunder_rmatmul as NativeFn),
+            ("__imatmul__", pyawa_core::proxy_dunder_imatmul as NativeFn),
+        ] {
+            let method = make_native(instance, name, handler);
+            instance.set_type_attribute(proxy_type, name, method);
         }
     }
     // **四个函数**（第 309 轮）：`proxy` 是上限榜上 31 个模块的第一卡点 ✓；其余三个按"没有弱引用"

@@ -116,13 +116,23 @@ pub unsafe fn set_getattr(
     name: &str,
     instance: &Instance,
 ) -> Option<NonNull<Header>> {
+    // SAFETY: ptr 由槽位契约保证是本类型的存活对象。
+    let owner = unsafe { NonNull::new_unchecked(ptr) };
+    let owner_type = instance.type_of(owner);
+    let is_set = instance.hot_type(HotId::Set).is_some_and(|set_type| {
+        owner_type == set_type || instance.is_subtype(owner_type, set_type)
+    });
     let handler: NativeFn = match name {
-        "add" => set_add_native,
+        "add" if is_set => set_add_native,
         "__contains__" => container_contains_native,
-        "discard" => set_discard_native,
-        "pop" => set_pop_native,
-        "update" => set_update_native,
+        "discard" if is_set => set_discard_native,
+        "remove" if is_set => set_remove_native,
+        "pop" if is_set => set_pop_native,
+        "update" if is_set => set_update_native,
         "copy" => set_copy_native,
+        "__reduce__" => set_reduce_native,
+        "__reduce_ex__" => set_reduce_ex_native,
+        "__init__" if is_set && set_init_is_default(instance, owner_type) => set_init_native,
         // **`issuperset`**（第 722 轮 ✓）：`Lib/ipaddress.py:1776` 的
         // `cls._HEX_DIGITS.issuperset(hextet_str)` 在**导入期**就调它 ✗ ⇒
         // 先前 `'frozenset' object has no attribute 'issuperset'` 把 `ipaddress`
@@ -134,19 +144,21 @@ pub unsafe fn set_getattr(
         // **`clear`**（round 164 真 bug 修 ✗）：`Lib/_weakrefset.py:48` 的 `clear` 是 `self.data.clear()`
         // ⇒ 本层 `set` 缺 `clear` ⇒ `weakref.WeakSet().clear()` 报 `'set' object has no attribute 'clear'` ✗
         // （`threading._dangling.clear()` 也走它 ✓）。先前是**方法面缺口**，不是语义问题 ✓。
-        "clear" => set_clear_method_native,
+        "clear" if is_set => set_clear_method_native,
         "union" => set_union_native,
         // **`intersection`／`issubset`／`isdisjoint`／`difference`**（round 92）：`unittest.mock`
         // 的 `_mock_set_magics` 用 `set.intersection` ✗ ⇒ 官方 `test__colorize` 的
         // `mock.patch` 收尾报 `'set' object has no attribute 'intersection'` ✗。
         "intersection" => set_intersection_native,
         "difference" => set_difference_native,
+        "symmetric_difference" => set_symmetric_difference_native,
+        "difference_update" if is_set => set_difference_update_native,
+        "intersection_update" if is_set => set_intersection_update_native,
+        "symmetric_difference_update" if is_set => set_symmetric_difference_update_native,
         "issubset" => set_issubset_native,
         "isdisjoint" => set_isdisjoint_native,
         _ => return None,
     };
-    // SAFETY: ptr 由槽位契约保证是本类型的存活对象。
-    let owner = unsafe { NonNull::new_unchecked(ptr) };
     let method_type = instance.hot_type(HotId::BuiltinFunctionOrMethod)
         .expect("引导期已登记");
     let native = instance.alloc(BuiltinFunctionObject::new(
@@ -185,24 +197,28 @@ pub(crate) fn set_contains(
             instance.current_site()
         );
     }
-    if let Some(hash) = crate::executor::values::key_hash(instance, item) {
-        object.ensure_index(|candidate| crate::executor::values::key_hash(instance, candidate));
-        for existing in object.candidates(hash) {
-            if crate::executor::values::values_equal_public(instance, existing, item)? {
-                return Ok(Some(existing));
+    match crate::executor::values::key_hash_checked(instance, item) {
+        Ok(Some(hash)) => {
+            object.ensure_index(|candidate| crate::executor::values::key_hash(instance, candidate));
+            for existing in object.candidates(hash) {
+                if set_elements_equal(instance, existing, item)? {
+                    return Ok(Some(existing));
+                }
             }
+            return Ok(None);
         }
-        return Ok(None);
+        Ok(None) => {}
+        Err(error) => return Err(wrap_set_hash_error(instance, item, error)),
     }
+    check_set_element(instance, item, true)?;
     Ok(object
-        .position_of_checked(|candidate| {
-            crate::executor::values::values_equal_public(instance, candidate, item)
-        })?
+        .position_of_checked(|candidate| set_elements_equal(instance, candidate, item))?
         .and_then(|position| object.item(position)))
 }
 
 /// **往集合里加一项**（round 70）：已存在 ⇒ 归还这份引用并给 `Ok(false)` ✓；
-/// 不存在 ⇒ **转移**这份引用并给 `Ok(true)` ✓。可哈希走索引 ✓、不可哈希退回线性 ✓；
+/// 不存在 ⇒ **转移**这份引用并给 `Ok(true)` ✓。可哈希走索引 ✓；不可哈希（含 set）报
+/// `TypeError`（round 59，构造器／字面量也走这里）；错误路径一律归还这份引用 ✓；
 /// **用户 `__eq__` 仍生效** ✓（`test_numeric_tower.test_hash_normalization` 的 HalibutProxy ✓）。
 pub(crate) fn set_insert(
     instance: &Instance,
@@ -212,19 +228,47 @@ pub(crate) fn set_insert(
     // SAFETY: 调用方保证 set 是本实例的 `set`。
     let object = unsafe { &*set.as_ptr().cast::<SetObject>() };
     let same = |candidate: NonNull<Header>| -> Result<bool, crate::ExecError> {
-        if crate::executor::protocol::has_custom_eq(instance, candidate)
-            || crate::executor::protocol::has_custom_eq(instance, item)
-        {
-            return crate::executor::protocol::equality_public(instance, candidate, item);
-        }
-        crate::executor::values::values_equal_public(instance, candidate, item)
+        set_elements_equal(instance, candidate, item)
     };
-    if let Some(hash) = crate::executor::values::key_hash(instance, item) {
-        object.ensure_index(|candidate| crate::executor::values::key_hash(instance, candidate));
-        for existing in object.candidates(hash) {
+    match crate::executor::values::key_hash_checked(instance, item) {
+        Ok(Some(hash)) => {
+            object.ensure_index(|candidate| crate::executor::values::key_hash(instance, candidate));
+            for existing in object.candidates(hash) {
+                match same(existing) {
+                    Ok(true) => {
+                        // SAFETY: 这份引用由调用方交来（转移语义），这里不存 ⇒ 归还 ✓。
+                        unsafe { instance.release_object(item.as_ptr()) };
+                        return Ok(false);
+                    }
+                    Ok(false) => {}
+                    Err(error) => {
+                        // SAFETY: 同上。
+                        unsafe { instance.release_object(item.as_ptr()) };
+                        return Err(error);
+                    }
+                }
+            }
+            object.insert_hashed(item, hash);
+            return Ok(true);
+        }
+        Ok(None) => {}
+        Err(error) => {
+            let error = wrap_set_hash_error(instance, item, error);
+            // SAFETY: 这份引用由调用方交来（转移语义），错误路径要归还。
+            unsafe { instance.release_object(item.as_ptr()) };
+            return Err(error);
+        }
+    }
+    if let Err(error) = check_set_element(instance, item, false) {
+        // SAFETY: 这份引用由调用方交来（转移语义），错误路径要归还。
+        unsafe { instance.release_object(item.as_ptr()) };
+        return Err(error);
+    }
+    for position in 0..object.len() {
+        if let Some(existing) = object.item(position) {
             match same(existing) {
                 Ok(true) => {
-                    // SAFETY: 这份引用由调用方交来（转移语义），这里不存 ⇒ 归还 ✓。
+                    // SAFETY: 同上。
                     unsafe { instance.release_object(item.as_ptr()) };
                     return Ok(false);
                 }
@@ -234,17 +278,6 @@ pub(crate) fn set_insert(
                     unsafe { instance.release_object(item.as_ptr()) };
                     return Err(error);
                 }
-            }
-        }
-        object.insert_hashed(item, hash);
-        return Ok(true);
-    }
-    for position in 0..object.len() {
-        if let Some(existing) = object.item(position) {
-            if same(existing)? {
-                // SAFETY: 同上。
-                unsafe { instance.release_object(item.as_ptr()) };
-                return Ok(false);
             }
         }
     }
@@ -262,45 +295,12 @@ pub(crate) fn set_add_native(
     let Some(item) = args.first() else {
         return Err(instance.raise_builtin_error(
             "TypeError",
-            "add() takes exactly one argument (0 given)",
+            "set.add() takes exactly one argument (0 given)",
         ));
     };
     // **哈希索引插入**（round 70）：`set_insert` 自己查重 ✓（转移语义 ⇒ 先 retain ✓）。
     let owned = instance.retain(*item);
     set_insert(instance, set, owned)?;
-    Ok(instance.retain(instance.singletons().none()))
-}
-
-pub(crate) fn set_discard_native(
-    instance: &Instance,
-    bound: Option<NonNull<Header>>,
-    args: &[NonNull<Header>],
-    _kwargs: &[(NonNull<Header>, NonNull<Header>)],
-) -> Result<NonNull<Header>, crate::ExecError> {
-    let set = bound_set(instance, bound)?;
-    let Some(item) = args.first() else {
-        return Err(instance.raise_builtin_error(
-            "TypeError",
-            "discard() takes exactly one argument (0 given)",
-        ));
-    };
-    if let Some(existing) = set_contains(instance, set, *item)? {
-        // SAFETY: 上面刚确认是本实例的 set。
-        let object = unsafe { &*set.as_ptr().cast::<SetObject>() };
-        // **指针索引删除**（round 88）：只摘那一个指针 ✓（下标不参与 ✓）；可哈希时 O(桶长) ✓。
-        let removed = match crate::executor::values::key_hash(instance, existing) {
-            Some(hash) => object.remove_ptr(existing, hash),
-            // 不可哈希（线性兜底命中的）⇒ 只能按指针线性找 ✓。
-            None => {
-                let position = object.position_of(|candidate| candidate == existing);
-                position.and_then(|position| object.remove_at(position))
-            }
-        };
-        if let Some(removed) = removed {
-            // 被移除的那份引用由本对象持有 ⇒ 归还引擎 ✓
-            unsafe { instance.release_object(removed.as_ptr()) };
-        }
-    }
     Ok(instance.retain(instance.singletons().none()))
 }
 
@@ -329,25 +329,31 @@ pub(crate) fn set_update_native(
     _kwargs: &[(NonNull<Header>, NonNull<Header>)],
 ) -> Result<NonNull<Header>, crate::ExecError> {
     let set = bound_set(instance, bound)?;
-    let Some(iterable) = args.first() else {
-        return Err(instance.raise_builtin_error(
-            "TypeError",
-            "update() takes exactly one argument (0 given)",
-        ));
-    };
-    let items = match instance.iterable_items(*iterable)? {
-        Some(items) => items,
-        None => {
-            return Err(instance.raise_builtin_error("TypeError", "object is not iterable"))
-        }
-    };
-    // `iterable_items` 交的是**新引用** ⇒ 重复项归还、新项由 `set_insert_raw` 接手 ✓
-    //（先前重复项既不放、新项又多 retain 一次 ✗ ⇒ 两处泄漏；round 58 统一口径 ✓）。
-    for item in items {
-        if set_contains(instance, set, item)?.is_some() {
-            instance.release(item);
-        } else {
-            instance.set_insert_raw(set, item);
+    for iterable in args {
+        let items = match instance.iterable_items(*iterable)? {
+            Some(items) => items,
+            None => {
+                let name = instance.type_name(instance.type_of(*iterable));
+                return Err(instance.raise_builtin_error(
+                    "TypeError",
+                    &format!("'{name}' object is not iterable"),
+                ));
+            }
+        };
+        // `iterable_items` 交的是**新引用** ⇒ 重复项归还、新项由 `set_insert_raw` 接手。
+        for item in items {
+            if let Err(error) = check_set_element(instance, item, false) {
+                instance.release(item);
+                return Err(error);
+            }
+            match set_contains(instance, set, item) {
+                Ok(Some(_)) => instance.release(item),
+                Ok(None) => instance.set_insert_raw(set, item),
+                Err(error) => {
+                    instance.release(item);
+                    return Err(error);
+                }
+            }
         }
     }
     Ok(instance.retain(instance.singletons().none()))
@@ -373,6 +379,12 @@ pub(crate) fn set_copy_native(
     _kwargs: &[(NonNull<Header>, NonNull<Header>)],
 ) -> Result<NonNull<Header>, crate::ExecError> {
     let set = bound_set(instance, bound)?;
+    if instance
+        .hot_type(HotId::FrozenSet)
+        .is_some_and(|frozen| instance.type_of(set) == frozen)
+    {
+        return Ok(instance.retain(set));
+    }
     // `set_items` 是**借用** ✓ ⇒ 每项先还一份交给新集合 ✓
     let items: Vec<NonNull<Header>> = instance
         .set_items(set)
@@ -380,7 +392,7 @@ pub(crate) fn set_copy_native(
         .into_iter()
         .map(|item| instance.retain(item))
         .collect();
-    Ok(instance.new_set(items))
+    Ok(set_result_with_type(instance, set, items))
 }
 
 /// `set.issuperset(other)` ✓（第 722 轮 ✓）：`other` 的**每个元素**都在 `self` 里 ✓
@@ -459,6 +471,9 @@ pub unsafe fn set_new(
     args: &[NonNull<Header>],
     instance: &Instance,
 ) -> Result<NonNull<Header>, crate::ExecError> {
+    if let Some(result) = set_new_precheck(instance, class, args)? {
+        return Ok(result);
+    }
     let empty = instance
         .alloc(SetObject::new(class, core::cell::RefCell::new(Vec::new())))
         .into_raw()
@@ -497,9 +512,21 @@ pub unsafe fn set_new(
                 }
             };
             loop {
-                match instance.advance_iterator(iterator)? {
-                    Some(item) => items.push(item),
-                    None => break,
+                match instance.advance_iterator(iterator) {
+                    Ok(Some(item)) => items.push(item),
+                    Ok(None) => break,
+                    Err(error) => {
+                        // 错误路径：归还已收集的元素、迭代器与已分配的空 set。
+                        for item in items {
+                            // SAFETY: 这些是 advance_iterator 交出的新引用。
+                            unsafe { instance.release_object(item.as_ptr()) };
+                        }
+                        unsafe {
+                            instance.release_object(iterator.as_ptr());
+                            instance.release_object(empty.as_ptr());
+                        }
+                        return Err(error);
+                    }
                 }
             }
             unsafe { instance.release_object(iterator.as_ptr()) };
@@ -507,13 +534,24 @@ pub unsafe fn set_new(
     }
     // **去重靠 `set_insert`** ✓（与 `set.add` **同一处** ✓；哈希索引增量维护 ✓ ——
     // 先前用 `set_insert_raw`（作废索引）⇒ 每次插入后重建 O(n) ⇒ O(n²) ✗）。
-    for item in items {
+    let mut iter = items.into_iter();
+    while let Some(item) = iter.next() {
         let owned = if borrowed {
             instance.retain(item)
         } else {
             item
         };
-        set_insert(instance, empty, owned)?;
+        if let Err(error) = set_insert(instance, empty, owned) {
+            if !borrowed {
+                for remaining in iter {
+                    // SAFETY: 迭代器交出的元素是本次持有的新引用。
+                    unsafe { instance.release_object(remaining.as_ptr()) };
+                }
+            }
+            // SAFETY: `empty` 尚未交给调用方。
+            unsafe { instance.release_object(empty.as_ptr()) };
+            return Err(error);
+        }
     }
     Ok(empty)
 }
@@ -672,6 +710,14 @@ pub(crate) fn set_union_native(
                             ),
                         ));
                     }
+                    if let Err(error) =
+                        crate::executor::values::key_hash_checked(instance, item)
+                    {
+                        let error = wrap_set_hash_error(instance, item, error);
+                        instance.release(item);
+                        instance.release(iterator);
+                        return Err(error);
+                    }
                     if !push_unique(item)? {
                         instance.release(item);
                     }
@@ -685,20 +731,7 @@ pub(crate) fn set_union_native(
         }
         instance.release(iterator);
     }
-    // `frozenset.union` 的结果仍是 frozenset ✓（参照实测）；其余给 set ✓。
-    let receiver_type = instance.type_of(this);
-    let result_is_frozen = instance.hot_type(HotId::FrozenSet)
-        .is_some_and(|frozen| instance.is_subtype(receiver_type, frozen));
-    if result_is_frozen {
-        let frozen_type = instance.hot_type(HotId::FrozenSet).expect("frozenset 在引导期已登记");
-        let object = instance.alloc(SetObject::new(
-            frozen_type,
-            core::cell::RefCell::new(accumulated),
-        ));
-        Ok(object.into_raw().cast::<Header>())
-    } else {
-        Ok(instance.new_set(accumulated))
-    }
+    Ok(set_result_with_type(instance, this, accumulated))
 }
 
 /// 取"接收者"与其余实参的集合视图（`intersection`／`difference`／`issubset`／`isdisjoint` 共用）：

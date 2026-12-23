@@ -182,6 +182,23 @@ fn callable_isinstance_and_issubclass() {
 }
 
 #[test]
+fn legacy_oserror_aliases_are_oserror() {
+    let instance = Instance::new();
+    let namespace = builtins_module::build(&instance);
+    let os_error = instance.type_named("OSError").expect("OSError 是内建类型");
+    for alias in ["EnvironmentError", "IOError"] {
+        let value = instance
+            .dict_get(namespace, alias)
+            .unwrap_or_else(|| panic!("{alias} 应当在 builtins 里"));
+        assert_eq!(
+            value.as_ptr(),
+            os_error.as_ptr().cast(),
+            "{alias} 必须就是 OSError（同一类型对象）"
+        );
+    }
+}
+
+#[test]
 fn repr_uses_the_repr_channel() {
     let instance = Instance::new();
     let text = instance.new_str("a");

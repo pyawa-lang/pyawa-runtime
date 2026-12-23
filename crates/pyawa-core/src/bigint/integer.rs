@@ -630,6 +630,11 @@ impl BigInt {
         self.limbs.get(limb).is_some_and(|value| (value >> offset) & 1 == 1)
     }
 
+    /// 绝对值里 1 的个数（`int.bit_count` 的任意精度入口）。
+    pub fn count_ones(&self) -> u64 {
+        self.limbs.iter().map(|limb| u64::from(limb.count_ones())).sum()
+    }
+
     /// 从 `shift` 位起往上的**连续位**（调用方保证不超过 64 位）。
     pub(crate) fn top_bits_u64(&self, shift: u64) -> u64 {
         let mut out = 0u64;

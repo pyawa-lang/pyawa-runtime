@@ -111,6 +111,40 @@ impl IteratorObject {
     pub fn guard_len(&self) -> usize {
         self.guard_len.get()
     }
+
+    /// **长度守卫**（round 41）：`set`／`deque` 迭代器创建时记下长度；之后每次推进
+    /// 比对 ⇒ 长度变了就按参照报 `RuntimeError`（永久耗尽）。与字典的版本守卫共用
+    /// `armed`／`guard_len` 两格（两者不会同时用于同一迭代器类型）。
+    pub fn arm_length_guard(&self, length: usize) {
+        self.guard_len.set(length);
+        self.armed.set(true);
+    }
+
+    /// 检查长度是否相对武装值变化；未武装时先武装并返回 `false`。
+    pub fn length_changed(&self, length: usize) -> bool {
+        if !self.armed.get() {
+            self.guard_len.set(length);
+            self.armed.set(true);
+            return false;
+        }
+        self.guard_len.get() != length
+    }
+
+    /// **版本守卫**（round 41）：deque 迭代器创建时记下结构版本；每次推进比对。
+    pub fn arm_version_guard(&self, version: u64) {
+        self.guard.set(version);
+        self.armed.set(true);
+    }
+
+    /// 检查结构版本是否变化；未武装时先武装并返回 `false`。
+    pub fn version_changed(&self, version: u64) -> bool {
+        if !self.armed.get() {
+            self.guard.set(version);
+            self.armed.set(true);
+            return false;
+        }
+        self.guard.get() != version
+    }
 }
 
 /// `OM-40`：列出迭代器持有的引用。
@@ -167,6 +201,10 @@ pub unsafe fn iterator_getattr(
         "__setstate__" => {
             let handler: crate::NativeFn = iterator_setstate_native;
             Some(bind_iterator_method(instance, ptr, "__setstate__", handler))
+        }
+        "__length_hint__" => {
+            let handler: crate::NativeFn = iterator_length_hint_native;
+            Some(bind_iterator_method(instance, ptr, "__length_hint__", handler))
         }
         _ => None,
     }
@@ -240,6 +278,21 @@ pub(crate) fn range_iterator_reduce_native(
     // SAFETY: 类型名刚确认是 count ⇒ 载荷布局是 `CountIteratorObject` ✓。
     let counter = unsafe { &*inner.as_ptr().cast::<CountIteratorObject>() };
     let (current, stride) = (counter.current(), counter.step());
+    let Some(callable) = instance
+        .builtins()
+        .and_then(|builtins| instance.dict_get(builtins, "iter"))
+    else {
+        return Err(instance.raise_builtin_error("RuntimeError", "内建 iter 不可用"));
+    };
+    // 常规 range_iterator 的剩余序列重建为**新的 range 对象**（参照同形，pickle 体积小；
+    // 子类／长整数版本仍走下面的剩余值列表）。
+    if instance.type_name(instance.type_of(iterator)) == "range_iterator" && start == 0 && step == 1 {
+        let remaining = stop.saturating_sub(position);
+        let new_stop = current.saturating_add(remaining.saturating_mul(stride));
+        let range_object = crate::builtin_objects::new_range(instance, current, new_stop, stride, false);
+        let args = instance.new_tuple(vec![range_object]);
+        return Ok(instance.new_tuple(vec![instance.retain(callable), args]));
+    }
     let bound = if stop < 0 { i64::MAX } else { start.max(stop) };
     if bound.saturating_sub(position) > 1_000_000 {
         return Err(crate::ExecError::Unsupported {
@@ -258,12 +311,6 @@ pub(crate) fn range_iterator_reduce_native(
         let value = current.saturating_add(index.saturating_mul(stride));
         remaining.push(instance.new_int(value));
     }
-    let Some(callable) = instance
-        .builtins()
-        .and_then(|builtins| instance.dict_get(builtins, "iter"))
-    else {
-        return Err(instance.raise_builtin_error("RuntimeError", "内建 iter 不可用"));
-    };
     let list = instance.new_list(remaining);
     let args = instance.new_tuple(vec![list]);
     Ok(instance.new_tuple(vec![instance.retain(callable), args]))

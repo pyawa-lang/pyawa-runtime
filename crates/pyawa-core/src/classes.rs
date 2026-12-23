@@ -28,5 +28,6 @@ mod native;
 pub(crate) use native::*;
 pub use native::{build_class_native, resolve_bases};
 mod constructors;
+pub(crate) use constructors::primary_base;
 pub(crate) use constructors::*;
 pub use constructors::{build_class_from_parts, build_class_from_parts_with_keywords};

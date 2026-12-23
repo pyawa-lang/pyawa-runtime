@@ -180,7 +180,7 @@ pub(crate) fn push_container<T: crate::header::PyObject>(
 }
 
 /// 迭代器类型的名字（**照探测表取**；`str` 的迭代器在这台机器上叫 `str_ascii_iterator`）。
-pub(crate) const ITERATOR_TYPE_NAMES: [&str; 36] = [
+pub(crate) const ITERATOR_TYPE_NAMES: [&str; 39] = [
     // **`reversed`** ✓（第 727 轮）：通用反向迭代器（序列协议 ✓）。
     "reversed",
     "tuple_iterator",
@@ -202,6 +202,7 @@ pub(crate) const ITERATOR_TYPE_NAMES: [&str; 36] = [
     // **`map()`／`filter()` 的迭代器** ✓（`P3-41` round 41：参照的 `map`／`filter` 对象就是迭代器 ✓）。
     "map",
     "filter",
+    "enumerate",
     "dict_keyiterator",
     // **`iter(callable, sentinel)`**（round 85）：参照名 `callable_iterator` ✓。
     "callable_iterator",
@@ -212,6 +213,10 @@ pub(crate) const ITERATOR_TYPE_NAMES: [&str; 36] = [
     "dict_itemiterator",
     "dict_valueiterator",
     "set_iterator",
+    // **`collections.deque` 的两个迭代器**：与 ref 同名（`collections._deque_iterator`／
+    // `collections._deque_reverse_iterator`；本层类型名只取短名）。
+    "_deque_iterator",
+    "_deque_reverse_iterator",
     // `itertools` 的（Pyawa 专有类型，`SPEC-c-modules.md` §5.2.6）
     "count",
     "repeat",
@@ -238,6 +243,8 @@ pub(crate) const ITERATOR_TYPE_NAMES: [&str; 36] = [
 pub(crate) const DEDICATED_ITERATOR_TYPE_NAMES: &[&str] = &[
     "list_reverseiterator",
     "reversed",
+    "_deque_iterator",
+    "_deque_reverse_iterator",
     "count",
     "repeat",
     "islice",
@@ -251,6 +258,7 @@ pub(crate) const DEDICATED_ITERATOR_TYPE_NAMES: &[&str] = &[
     "zip",
     "map",
     "filter",
+    "enumerate",
     "zip_longest",
     "pairwise",
     "batched",
@@ -322,12 +330,19 @@ pub(crate) fn super_lookup(
     // `Protocol.__init_subclass__` 链与 `generic_init_subclass_native` 的简化判断互相踩 ✗。
     // 已回退；菱形 `__init_subclass__` 的次序（`test_subclassinit.test_init_subclass_diamond`）
     // 留作 typing 那格按参照对齐后再修 ✓）。
-    let this_type = if (name == "__new__" || name == "__init_subclass__")
-        && instance.is_type_object(this)
-    {
-        // **`__init_subclass__` 也是隐式 classmethod**（round 68 试）：`cls` 就是**正在创建的类** ⇒
-        // 零参 `super()` 必须看**那个类自己的 MRO** ✓（`test_subclassinit.test_init_subclass_diamond` ✓）。
-        this.cast::<TypeObject>()
+    let this_type = if instance.is_type_object(this) {
+        // `__self__` 是类对象且定义类在它的 MRO 里（普通/隐式 classmethod）⇒ 用该类自己的 MRO；
+        // 定义类是元类自身（如 `_ProtocolMeta.__init__` 里的 `super()`）⇒ 用 `type(__self__)` 的 MRO。
+        let own = this.cast::<TypeObject>();
+        let contains = unsafe { own.as_ref() }
+            .mro()
+            .iter()
+            .any(|entry| *entry == stop);
+        if contains {
+            own
+        } else {
+            instance.type_of(this)
+        }
     } else {
         instance.type_of(this)
     };
@@ -550,7 +565,7 @@ pub(crate) fn module_getattr_missing(
 }
 
 /// **经 `fs` 域把一个文件读成文本**（`IM-15`：I/O 一律走能力域 ✓，本层不碰平台 ✓ `CX-4`）。
-pub(crate) fn read_file_through_fs(instance: &Instance, path: &[u8]) -> Option<String> {
+pub(crate) fn read_file_bytes_through_fs(instance: &Instance, path: &[u8]) -> Option<Vec<u8>> {
     let handle = instance
         .fs_open(path, pyawa_capabilities::fs::open_flag::RDONLY, 0)
         .ok()?;
@@ -572,7 +587,7 @@ pub(crate) fn read_file_through_fs(instance: &Instance, path: &[u8]) -> Option<S
         let path_text = String::from_utf8_lossy(path);
         eprintln!("[读文件] {path_text} ⇒ {} 字节", bytes.len());
     }
-    String::from_utf8(bytes).ok()
+    Some(bytes)
 }
 
 /// **`__build_class__`**：用一个"局部变量是映射"的帧跑**类体**。

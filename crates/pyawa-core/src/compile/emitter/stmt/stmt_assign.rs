@@ -249,6 +249,12 @@ impl Emitter {
                         // `*a, b, c = a, b, *c` 实测：三个变量纹丝不动 ✓）。带 `*` 的元组显示
                         // 求值后长度**不固定** ⇒ 必须走普通路径（构建值 ＋ `UNPACK_EX`）✓。
                         chain.is_empty()
+                            // **空目标不窥孔**（round 47）：`() = ()`／`[] = ()` 的
+                            // `items.len() == targets.len() == 0` 会让这里发 `SWAP 0`，
+                            // 但 RHS 的常量元组已被折成 `LOAD_CONST ()`（栈上没有可 SWAP 的值）
+                            // ⇒ 运行时 `StackUnderflow`。空目标改走值 + `UNPACK_SEQUENCE 0`
+                            //（参照 `dis`：`LOAD_CONST (); UNPACK_SEQUENCE 0`）。
+                            && !targets.is_empty()
                             && items.len() == targets.len()
                             && targets.len() <= 3
                             && !items.iter().any(|item| matches!(item, Expression::Starred(..)))
@@ -356,8 +362,24 @@ impl Emitter {
                         // 先前落到 `LOAD_NAME`／`STORE_NAME` ✗ ⇒ **函数帧没有命名空间** ⇒ 实测
                         // `帧操作失败`／`LOAD_NAME 需要命名空间帧` ✓（`Lib/functools.py` 的
                         // `_lru_cache_wrapper` 一族就卡在这 ✓）。
-                        let deref = self.deref_slot(name);
-                        if let Some(slot) = deref {
+                        let is_global = self.global_names.iter().any(|item| item == name);
+                        let class_namespace = self.kind == ScopeKind::Class
+                            && !is_global
+                            && !self.class_nonlocals.iter().any(|item| item == name);
+                        let deref = if is_global || class_namespace {
+                            None
+                        } else {
+                            self.deref_slot(name)
+                        };
+                        if is_global {
+                            let index = self.intern_name(name);
+                            self.emit_shifted(*name_span, "LOAD_GLOBAL", index << 1);
+                        } else if class_namespace {
+                            // `class C: x += 1` 是 class Namespace 项（不是闭包）；`nonlocal x`
+                            // 例外，仍走下面的 `LOAD_DEREF`（`test_scope.testNonLocalClass`）。
+                            let index = self.intern_name(name);
+                            self.emit_indexed(*name_span, "LOAD_NAME", index);
+                        } else if let Some(slot) = deref {
                             self.emit_indexed(*name_span, "LOAD_DEREF", slot);
                         } else if self.kind == ScopeKind::Function
                             && self.unit.varnames.iter().any(|item| item == name)
@@ -377,7 +399,13 @@ impl Emitter {
                         // **`TS-47`／`BC-65`**：`x += v` 的结果同样要过已标注变量的赋值检查
                         // （检查读栈顶不弹 ⇒ 下面的 `STORE_*` 照旧拿得到结果）。
                         self.emit_assignment_check(*name_span, name);
-                        if let Some(slot) = deref {
+                        if is_global {
+                            let index = self.intern_name(name);
+                            self.emit_indexed(*name_span, "STORE_GLOBAL", index);
+                        } else if class_namespace {
+                            let index = self.intern_name(name);
+                            self.emit_indexed(*name_span, "STORE_NAME", index);
+                        } else if let Some(slot) = deref {
                             self.emit_indexed(*name_span, "STORE_DEREF", slot);
                         } else if self.kind == ScopeKind::Function
                             && self.unit.varnames.iter().any(|item| item == name)
@@ -422,34 +450,16 @@ impl Emitter {
                         container,
                         key,
                         target_span,
-                        span: _,
+                        span,
                     } => {
-                        self.emit_expression(container)?;
-                        self.emit_expression(key)?;
-                        self.emit_at(
+                        self.emit_aug_assign_subscript(
+                            container,
+                            key,
+                            value,
                             *target_span,
-                            opcode::opcode("COPY").expect("COPY 在表里"),
-                            2,
-                        );
-                        self.emit_at(
-                            *target_span,
-                            opcode::opcode("COPY").expect("COPY 在表里"),
-                            2,
-                        );
-                        self.emit_binary_op_subscript(*target_span);
-                        self.emit_expression(value)?;
-                        self.emit_at(
                             *span,
-                            opcode::opcode("BINARY_OP").expect("BINARY_OP 在表里"),
                             oparg,
-                        );
-                        self.emit_at(*target_span, opcode::opcode("SWAP").expect("SWAP 在表里"), 3);
-                        self.emit_at(*target_span, opcode::opcode("SWAP").expect("SWAP 在表里"), 2);
-                        self.emit_at(
-                            *target_span,
-                            opcode::opcode("STORE_SUBSCR").expect("STORE_SUBSCR 在表里"),
-                            0,
-                        );
+                        )?;
                         // 收尾取**目标链**那段（实测 `a[i] += 2` 的收尾是 `(0,4)`）
                         self.epilogue_span = *target_span;
                     }

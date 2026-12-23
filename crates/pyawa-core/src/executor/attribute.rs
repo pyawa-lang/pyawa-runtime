@@ -18,5 +18,7 @@ use core::ptr::NonNull;
 mod type_ops;
 pub(crate) use type_ops::*;
 pub use type_ops::{attribute_read, attribute_optional, attribute_write};
+mod protocol;
+pub(crate) use protocol::*;
 mod lookup;
 pub(crate) use lookup::*;

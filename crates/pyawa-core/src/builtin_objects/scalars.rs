@@ -10,6 +10,8 @@ use super::prelude::*;
 use super::*;
 
 mod objects;
+mod bytearray_copy;
+pub use bytearray_copy::bytearray_copy_native;
 pub(crate) use objects::*;
 pub use objects::{NoneObject, BoolObject, IntObject, PlainObject, FloatObject, StrRepr, StrObject, BytesObject, bytes_repr, bytes_str, bytes_new, bytes_getattr, BytearrayObject, bytearray_new, bytearray_repr, bytearray_getattr, str_method_native};
 mod str;

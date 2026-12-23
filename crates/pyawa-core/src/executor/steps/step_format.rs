@@ -30,7 +30,15 @@ pub(super) fn step_format<'a>(instance: &'a Instance, frame: &Owned<'a, Frame>, 
                             .any(|id| instance.hot_type_is(id, ty))
                     };
                     if !fast_scalar {
+                        // **容器格式化接 repr worklist 挂起**（round 46）：`f"{容器}"` 走
+                        // `object.__format__` ⇒ `str(容器)`；元素用户 `__repr__` 时 worklist 需要
+                        // 把状态存续点挂起，下面置位后由 `container_repr` 消费。
+                        let armed_before = frame.get().native_plan_armed();
+                        if crate::builtin_objects::repr_worklist::inline_kind(instance, value).is_some() {
+                            frame.get().set_native_plan_armed(true);
+                        }
                         let formatted = format_value_with_spec(instance, value, "", opcode_number);
+                        frame.get().set_native_plan_armed(armed_before);
                         release(instance, value);
                         frame.get().push(formatted?)?;
                         return Ok(Step::Continue);
@@ -64,12 +72,20 @@ pub(super) fn step_format<'a>(instance: &'a Instance, frame: &Owned<'a, Frame>, 
                         }
                     };
                     frame.get().set_call_completion(crate::frame::CallCompletion::Text(label));
+                    // **round 46／49**：`f"{容器!r}"`／`!s`／`!a` 都可能在元素用户 `__repr__`
+                    // 处需要 worklist 挂起；`!a` 的 ASCII 转义标志由 `container_repr` 在挂起时
+                    // 从 `CallCompletion::Text(Ascii)` 捕获，续跑完成后再执行转义。
+                    let armed_before = frame.get().native_plan_armed();
+                    if crate::builtin_objects::repr_worklist::inline_kind(instance, value).is_some() {
+                        frame.get().set_native_plan_armed(true);
+                    }
                     let text = match dunder_text(instance, value, name, opcode_number) {
                         Ok(Some(text)) => Ok(text),
                         Ok(None) if oparg == 1 => instance.object_str(value),
                         Ok(None) => instance.object_repr(value),
                         Err(error) => Err(error),
                     };
+                    frame.get().set_native_plan_armed(armed_before);
                     match text {
                         Ok(text) => {
                             frame.get().clear_call_completion(instance);
@@ -120,7 +136,13 @@ pub(super) fn step_format<'a>(instance: &'a Instance, frame: &Owned<'a, Frame>, 
                     }
                     // 渲染整段**抽到 `format_value_with_spec`** ✓（第 722 轮：`str.format` 要调**同一处** ✓
                     // —— 先前这段内联逻辑只有 `FORMAT_WITH_SPEC` 能走 ✗）。
+                    // **round 46**：同 FORMAT_SIMPLE，容器值的 worklist 必须能挂起（`f"{容器:}"`）。
+                    let armed_before = frame.get().native_plan_armed();
+                    if crate::builtin_objects::repr_worklist::inline_kind(instance, value).is_some() {
+                        frame.get().set_native_plan_armed(true);
+                    }
                     let formatted = format_value_with_spec(instance, value, &spec_text, opcode_number);
+                    frame.get().set_native_plan_armed(armed_before);
                     release(instance, value);
                     frame.get().push(formatted?)?;
                     return Ok(Step::Continue);

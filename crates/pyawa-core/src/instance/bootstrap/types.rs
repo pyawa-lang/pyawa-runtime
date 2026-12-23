@@ -52,7 +52,7 @@ impl Instance {
             (
                 self.hot_type(HotId::Object).expect("object 已登记"),
                 "__hash__",
-                crate::builtin::object::object_hash_native as crate::NativeFn,
+                crate::builtin::object::object_hash_descriptor as crate::NativeFn,
             ),
             // **`object` 那一族 dunder**（第 310 轮）：Lib 里"在类型上取 dunder"最多的就是它们
             // （`grep` 实测：`__new__` 31 次、`__setattr__` 28 次、`__getattribute__` 17 次、
@@ -114,6 +114,7 @@ impl Instance {
                 "__init__",
                 crate::builtin::object::object_init_native as crate::NativeFn,
             ),
+            (self.hot_type(HotId::BaseException).expect("BaseException 已登记"), "__init__", crate::builtin_objects::exception_init_native as crate::NativeFn), (self.hot_type(HotId::OSError).expect("OSError 已登记"), "__init__", crate::builtin_objects::oserror_init_native as crate::NativeFn), (self.hot_type(HotId::ImportError).expect("ImportError 已登记"), "__init__", crate::builtin_objects::import_error_init_native as crate::NativeFn),
             // **`object.__init_subclass__`** ✓（第 722 轮）：`Lib/random.py:225` 一族在
             // `super().__init_subclass__(**kwargs)` 里要默认实现 ✓（先前 `object` 上没有这个名字 ✗）。
             (
@@ -259,18 +260,10 @@ impl Instance {
                 "maketrans",
                 crate::builtin::bytes::bytes_maketrans_native as crate::NativeFn,
             ),
-            // **`int.from_bytes`**（第 722 轮 ✓）：`Lib/ipaddress.py` **导入期**就要它 ✓
-            //（`'type' object has no attribute 'from_bytes'` 把 `ipaddress` ⇒ `urllib.parse`
-            // ⇒ `email.utils` 这一串压在下面 ✓）。类型级静态用法（无接收者 ✓），与 `maketrans` 同路 ✓。
             (
                 self.hot_type(HotId::Int).expect("int 已登记"),
                 "__new__",
                 crate::builtin::int::int_dunder_new_native as crate::NativeFn,
-            ),
-            (
-                self.hot_type(HotId::Int).expect("int 已登记"),
-                "from_bytes",
-                crate::builtin::int::int_from_bytes_native as crate::NativeFn,
             ),
             // **`bool.from_bytes`** ✓（round 47）：参照返回 **`bool` 单例**（`int.from_bytes` 的
             // int 结果再取真值）—— `test_bool.test_from_bytes` 用 `assertIs` 钉住 ✓。
@@ -282,7 +275,7 @@ impl Instance {
             (
                 self.hot_type(HotId::Bool).expect("bool 已登记"),
                 "from_bytes",
-                crate::builtin::int::bool_from_bytes_native as crate::NativeFn,
+                crate::builtin::int_from_bytes::bool_from_bytes_native as crate::NativeFn,
             ),
             // **`int.bit_length` 描述符**（第 406 轮 ✓）：`_pydecimal.py:5648` 导入期
             // `_nbits = int.bit_length` ✓（描述符语义：接收者是第一个实参 ✓）。
@@ -291,12 +284,15 @@ impl Instance {
                 "bit_length",
                 crate::builtin::int::int_bit_length_descriptor as crate::NativeFn,
             ),
-            // **`float.fromhex`**（第 406 轮 ✓）：`_pylong.py:260` 导入期
-            // `float.fromhex('0x1.a934f0979a371p-2')` ✓（类型级静态用法，与 `int.from_bytes` 同路 ✓）。
+            (int_type, "is_integer", crate::builtin::int::int_is_integer_native as crate::NativeFn),
+            (int_type, "as_integer_ratio", crate::builtin::int::int_as_integer_ratio_native as crate::NativeFn),
+            (int_type, "__sizeof__", crate::builtin::int::int_sizeof_native as crate::NativeFn),
+            (self.hot_type(HotId::Int).expect("int 已登记"), "__int__", crate::builtin::int::int_index_native as crate::NativeFn), (self.hot_type(HotId::Int).expect("int 已登记"), "__index__", crate::builtin::int::int_index_native as crate::NativeFn),
+            // **`float.hex` 描述符**：`test_float` 导入期 `toHex = float.hex`。
             (
                 self.hot_type(HotId::Float).expect("float 已登记"),
-                "fromhex",
-                crate::builtin::float::float_fromhex_native as crate::NativeFn,
+                "hex",
+                crate::builtin::float::float_hex_descriptor as crate::NativeFn,
             ),
             // **`list.append` 的类型级描述符**（task-23 ✓）：`multiprocessing/reduction.py:219` 的
             // `register(type(list.append), …)` 是**导入期**取用 ✓（描述符语义：接收者＝第一个实参 ✓）。
@@ -310,6 +306,41 @@ impl Instance {
                 self.hot_type(HotId::Int).expect("int 已登记"),
                 "__add__",
                 crate::executor::arithmetic::int_add_descriptor as crate::NativeFn,
+            ),
+            (
+                self.hot_type(HotId::Float).expect("float 已登记"),
+                "__float__",
+                crate::builtin::float_methods::float_float_native as crate::NativeFn,
+            ),
+            (
+                self.hot_type(HotId::Float).expect("float 已登记"),
+                "__hash__",
+                crate::builtin::float_methods::float_hash_native as crate::NativeFn,
+            ),
+            (
+                self.hot_type(HotId::Float).expect("float 已登记"),
+                "__floor__",
+                crate::builtin::float::float_floor_descriptor as crate::NativeFn,
+            ),
+            (
+                self.hot_type(HotId::Float).expect("float 已登记"),
+                "__ceil__",
+                crate::builtin::float::float_ceil_descriptor as crate::NativeFn,
+            ),
+            (
+                self.hot_type(HotId::Float).expect("float 已登记"),
+                "__trunc__",
+                crate::builtin::float::float_trunc_descriptor as crate::NativeFn,
+            ),
+            (
+                self.hot_type(HotId::Float).expect("float 已登记"),
+                "__truediv__",
+                crate::builtin::float::float_truediv_descriptor as crate::NativeFn,
+            ),
+            (
+                self.hot_type(HotId::Str).expect("str 已登记"),
+                "strip",
+                crate::builtin::str::str_strip_descriptor as crate::NativeFn,
             ),
             // **`float.__getformat__`**（task-23 ✓）：`test/support/__init__.py:522` **导入期**
             // `float.__getformat__('double')` ✓（静态用法，无接收者 ✓；纯函数真实现 ✓）。
@@ -410,6 +441,8 @@ impl Instance {
                 "__call__",
                 crate::builtin_objects::dunder_call_native as crate::NativeFn,
             ),
+            (self.hot_type(HotId::Method).expect("method 已登记"), "__eq__", crate::builtin::object::method_eq_native as crate::NativeFn),
+            (self.hot_type(HotId::Method).expect("method 已登记"), "__ne__", crate::builtin::object::method_ne_native as crate::NativeFn),
             (
                 self.hot_type(HotId::Type).expect("type 已登记"),
                 "__call__",
@@ -459,6 +492,26 @@ impl Instance {
             ));
             self.set_type_attribute(ty, name, native.into_raw().cast::<Header>());
         }
+        // **`float.fromhex`／`from_number` 与 `int.from_bytes` 是类方法**：必须拿到调用方
+        // 的类（子类构造走完整 `__new__`／`__init__` 协议），所以包成 `classmethod`。
+        for (owner, name, function) in [
+            (float_type, "fromhex", crate::builtin::float::float_fromhex_native as crate::NativeFn),
+            (float_type, "from_number", crate::builtin::float::float_from_number_native as crate::NativeFn),
+            (int_type, "from_bytes", crate::builtin::int_from_bytes::int_from_bytes_native as crate::NativeFn),
+        ] {
+            let native = self.alloc(BuiltinFunctionObject::new(
+                builtin_function_type,
+                name,
+                Cell::new(function),
+            ));
+            let native_header = native.into_raw().cast::<Header>();
+            let classmethod = crate::builtin_objects::new_classmethod(self, native_header);
+            self.release(native_header);
+            self.set_type_attribute(owner, name, classmethod);
+        }
+        // **`int` 的自报布局面**（round 55）：32 位 digit、4 字节 itemsize；小整数保持 40 字节。
+        self.set_type_attribute(int_type, "__basicsize__", self.new_int(36));
+        self.set_type_attribute(int_type, "__itemsize__", self.new_int(4));
         // **不可哈希容器的 `__hash__ = None`**（round 213）：`collections.abc.Hashable` 的
         // `_check_methods` 要求 `C.__dict__["__hash__"] **is None**`（不是"有这个名字" ✓）
         // ⇒ 直接放 **None 单例**作值 ✓（不是 native ✗）。参照里 `list`／`dict`／`set`／`bytearray`

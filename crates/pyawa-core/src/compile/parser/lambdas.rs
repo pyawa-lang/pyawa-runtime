@@ -17,6 +17,7 @@ pub(crate) fn parse_lambda(lexed: &Lexed, cursor: usize) -> Result<(Expression, 
     let mut varargs: Option<String> = None;
     let mut varkw: Option<String> = None;
     let mut after_star = false;
+    let mut bare_star = false;
     while tokens.get(cursor) != Some(&Lexeme::Colon) {
         match tokens.get(cursor) {
             Some(Lexeme::Star) => {
@@ -25,13 +26,19 @@ pub(crate) fn parse_lambda(lexed: &Lexed, cursor: usize) -> Result<(Expression, 
                 if let Some(Lexeme::Name(name)) = tokens.get(cursor) {
                     varargs = Some(name.clone());
                     cursor += 1;
+                } else {
+                    bare_star = true;
                 }
             }
             // **仅位置形参标记 `/`**（task-42 ✓）：`lambda a, /, b: a + b`
             // （官方 `test_positional_only_arg.py:222` ✗ 先前报"lambda 的形参表里出现 Some(Slash)"）。
             Some(Lexeme::Slash) => {
                 cursor += 1;
-                if after_star || parameters.iter().any(|item| item.posonly) {
+                if after_star
+                    || parameters.is_empty()
+                    || parameters.iter().any(|item| item.posonly)
+                    || varkw.is_some()
+                {
                     return Err(CompileError::Syntax(
                         "`/` 只能出现在位置形参之后、且只能出现一次".to_owned(),
                     ));
@@ -99,6 +106,13 @@ pub(crate) fn parse_lambda(lexed: &Lexed, cursor: usize) -> Result<(Expression, 
     if tokens.get(cursor) != Some(&Lexeme::Colon) {
         return Err(CompileError::Syntax("`lambda` 的形参表后面要冒号".to_owned()));
     }
+    validate_parameters(
+        &parameters,
+        &kwonly,
+        varargs.as_deref(),
+        varkw.as_deref(),
+        bare_star,
+    )?;
     cursor += 1;
     // **`BC-62` 多语句 body**（**只在扩展模式**）：`( 语句… 末表达式 )`。
     // 单行表达式形态**行为完全不变** ✗ —— 只有"括号内出现语句分隔／赋值／顶层物理换行"时才走

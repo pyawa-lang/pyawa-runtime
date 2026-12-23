@@ -10,12 +10,28 @@ pub(crate) fn prod_native(
     args: &[NonNull<Header>],
     kwargs: &[(NonNull<Header>, NonNull<Header>)],
 ) -> Result<NonNull<Header>, ExecError> {
-    let Some(iterable) = args.first() else {
-        return Err(instance.raise_builtin_error(
-            "TypeError",
-            "prod() takes at least 1 argument (0 given)",
-        ));
-    };
+    match args.len() {
+        0 => {
+            return Err(instance.raise_builtin_error(
+                "TypeError",
+                "prod() takes exactly 1 positional argument (0 given)",
+            ))
+        }
+        1 => {}
+        2 => {
+            return Err(instance.raise_builtin_error(
+                "TypeError",
+                "prod() takes exactly 1 positional argument (2 given)",
+            ))
+        }
+        given => {
+            return Err(instance.raise_builtin_error(
+                "TypeError",
+                &format!("prod() takes at most 2 arguments ({given} given)"),
+            ))
+        }
+    }
+    let iterable = args[0];
     let mut start = instance.new_int(1);
     for (name, value) in kwargs {
         match instance.text_of(*name).unwrap_or_default() {
@@ -33,7 +49,7 @@ pub(crate) fn prod_native(
             }
         }
     }
-    let iterator = instance.iter_object(*iterable)?;
+    let iterator = instance.iter_object(iterable)?;
     let mut product = start;
     loop {
         match instance.advance_iterator(iterator) {
@@ -86,31 +102,7 @@ pub(crate) fn erfc_native(
         ));
     };
     let number = real_argument(instance, *value)?;
-    Ok(instance.new_float(erfc_approx(number)))
-}
-
-/// `erfc(x)` 的有理逼近（A&S 7.1.26；`|误差| < 1.5e-7`）。
-pub(crate) fn erfc_approx(x: f64) -> f64 {
-    if x.is_nan() {
-        return f64::NAN;
-    }
-    let z = x.abs();
-    let t = 1.0 / (1.0 + 0.5 * z);
-    let poly = -z * z - 1.26551223
-        + t * (1.00002368
-            + t * (0.37409196
-                + t * (0.09678418
-                    + t * (-0.18628806
-                        + t * (0.27886807
-                            + t * (-1.13520398
-                                + t * (1.48851587
-                                    + t * (-0.82215223 + t * 0.17087277))))))));
-    let value = t * (-poly).exp();
-    if x < 0.0 {
-        2.0 - value
-    } else {
-        value
-    }
+    Ok(instance.new_float(erfc_value(number)))
 }
 
 /// **`math.sumprod(p, q)`**（第 406 轮 ✓，3.12+）：`Σ p[i]*q[i]`；长度不等 ⇒
@@ -131,7 +123,7 @@ pub(crate) fn sumprod_native(
     // `sumprod((xi - xbar for xi in x), (yi - ybar for yi in y))` ✓。
     let left_iterator = instance.iter_object(args[0])?;
     let right_iterator = instance.iter_object(args[1])?;
-    let mut total = 0.0f64;
+    let mut total = instance.new_int(0);
     loop {
         let left = match instance.advance_iterator(left_iterator) {
             Ok(value) => value,
@@ -171,13 +163,31 @@ pub(crate) fn sumprod_native(
                 "Inputs are not the same length",
             ));
         };
-        let left_number = real_argument(instance, left_value);
-        let right_number = real_argument(instance, right_value);
+        let product = pyawa_core::executor::arithmetic::arithmetic_public(
+            instance, left_value, right_value, "*", 0,
+        );
         instance.release(left_value);
         instance.release(right_value);
-        match (left_number, right_number) {
-            (Ok(left_number), Ok(right_number)) => total += left_number * right_number,
-            (Err(error), _) | (_, Err(error)) => {
+        let product = match product {
+            Ok(value) => value,
+            Err(error) => {
+                instance.release(total);
+                instance.release(left_iterator);
+                instance.release(right_iterator);
+                return Err(error);
+            }
+        };
+        let next = pyawa_core::executor::arithmetic::arithmetic_public(
+            instance, total, product, "+", 0,
+        );
+        instance.release(product);
+        match next {
+            Ok(value) => {
+                instance.release(total);
+                total = value;
+            }
+            Err(error) => {
+                instance.release(total);
                 instance.release(left_iterator);
                 instance.release(right_iterator);
                 return Err(error);
@@ -186,7 +196,7 @@ pub(crate) fn sumprod_native(
     }
     instance.release(left_iterator);
     instance.release(right_iterator);
-    Ok(instance.new_float(total))
+    Ok(total)
 }
 
 /// 建 `math` 模块的命名空间（**新引用** 的 `dict`）。
@@ -237,6 +247,20 @@ pub fn build(instance: &Instance) -> NonNull<Header> {
         // **P3-38 S3e-2**（task-65）：`test_math` 导入期/用例要 `isclose`／`nextafter` ✓
         ("isclose", isclose_native as NativeFn),
         ("nextafter", nextafter_native as NativeFn),
+        ("exp2", exp2_native as NativeFn),
+        ("frexp", frexp_native as NativeFn),
+        ("ldexp", ldexp_native as NativeFn),
+        ("ulp", ulp_native as NativeFn),
+        ("acosh", acosh_native as NativeFn),
+        ("asinh", asinh_native as NativeFn),
+        ("atanh", atanh_native as NativeFn),
+        ("comb", comb_native as NativeFn),
+        ("dist", dist_native as NativeFn),
+        ("erf", erf_native as NativeFn),
+        ("fma", fma_native as NativeFn),
+        ("gamma", gamma_native as NativeFn),
+        ("perm", perm_native as NativeFn),
+        ("remainder", remainder_native as NativeFn),
     ];
     for (name, handler) in natives {
         let native = make_native(instance, name, *handler);

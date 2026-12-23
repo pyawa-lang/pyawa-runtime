@@ -33,16 +33,6 @@ pub unsafe fn slice_getattr(
     })
 }
 
-/// 取绑定的整数（方法契约保证有 ✓）。
-pub(crate) fn bound_int(instance: &Instance, bound: Option<NonNull<Header>>) -> Result<i64, crate::ExecError> {
-    let owner = bound.ok_or_else(|| {
-        instance.raise_builtin_error("TypeError", "descriptor needs an argument")
-    })?;
-    instance.int_value(owner).ok_or_else(|| {
-        instance.raise_builtin_error("TypeError", "descriptor needs an int")
-    })
-}
-
 
 py_object! {
     /// **`range` 的载荷** ✓（第 627 轮）：三个 `i64`（`start`／`stop`／`step` ✓）＋"是否大整数上限"这一位 ✓。
@@ -281,6 +271,31 @@ pub(crate) fn range_iter_native(
     Ok(iterator)
 }
 
+/// `range.__reduce__()`：`(type(self), (start, stop, step))`（参照实测；让 range 可 pickle，
+/// 也是 `range_iterator.__reduce__` 用 range 对象重建剩余序列的前提）。
+fn range_reduce_native(
+    instance: &Instance,
+    bound: Option<NonNull<Header>>,
+    _args: &[NonNull<Header>],
+    _kwargs: &[(NonNull<Header>, NonNull<Header>)],
+) -> Result<NonNull<Header>, crate::ExecError> {
+    let Some(object) = bound else {
+        return Err(instance.raise_builtin_error("TypeError", "range.__reduce__ 需要 range 实例"));
+    };
+    let Some(range) = range_payload(instance, object) else {
+        return Err(instance.raise_builtin_error("TypeError", "range.__reduce__ 收到非 range 实例"));
+    };
+    let class = instance.type_of(object);
+    let args = instance.new_tuple(vec![
+        instance.new_int(range.start()),
+        instance.new_int(range.stop()),
+        instance.new_int(range.step()),
+    ]);
+    // SAFETY: class 由注册表／对象引用持有；tuple 要新增一份。
+    unsafe { instance.incref_object(class.cast::<Header>().as_ptr()) };
+    Ok(instance.new_tuple(vec![class.cast::<Header>(), args]))
+}
+
 /// `range.__repr__`：`range(0, 5)`／`range(0, 10, 3)` ✓（步长为 1 时不写第三步 ✓，与参照一致 ✓）。
 pub unsafe fn range_repr(ptr: *mut Header, _instance: &Instance) -> Result<String, crate::ExecError> {
     // SAFETY: 契约保证 ptr 是 `range` 实例 ✓。
@@ -307,6 +322,7 @@ pub unsafe fn range_getattr(
         "__len__" => range_len_native,
         "__getitem__" => range_getitem_native,
         "__iter__" => range_iter_native,
+        "__reduce__" | "__reduce_ex__" => range_reduce_native,
         _ => return None,
     };
     // SAFETY: ptr 由槽位契约保证是本类型的存活对象。

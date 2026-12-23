@@ -669,7 +669,17 @@ pub unsafe fn method_getattr(
             }
             instance.type_lookup(function_type, name).map(|found| instance.retain(found))
         }
-        _ => None,
+        // 绑定方法把未知属性转发给底层函数（`m.__isabstractmethod__`、函数上的自定义属性）；
+        // 但 `__eq__`／`__ne__` 必须留给 method 类型自己的条目，否则会取到函数的 object.__eq__。
+        "__eq__" | "__ne__" => None,
+        _ => match instance.attribute_optional_of(object.function(), name) {
+            Ok(Some(value)) => Some(value),
+            Ok(None) => None,
+            Err(error) => {
+                crate::executor::runtime::discard_error(instance, &error);
+                None
+            }
+        },
     }
 }
 

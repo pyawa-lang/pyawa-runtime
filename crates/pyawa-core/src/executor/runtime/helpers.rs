@@ -196,12 +196,10 @@ pub(crate) fn percent_format(
         let mut width: Option<usize> = None;
         if cursor < characters.len() && characters[cursor] == '*' {
             let number = format_star_argument(instance, &items, right, &mut argument_index)?;
-            if number < 0 {
-                left_align = true;
-                width = Some(number.unsigned_abs() as usize);
-            } else {
-                width = Some(number as usize);
-            }
+            let (star_width, star_left) =
+                crate::executor::format::percent_star_width(instance, number)?;
+            left_align |= star_left;
+            width = Some(star_width);
             cursor += 1;
         } else {
             while cursor < characters.len() && characters[cursor].is_ascii_digit() {
@@ -222,7 +220,8 @@ pub(crate) fn percent_format(
             cursor += 1;
             if cursor < characters.len() && characters[cursor] == '*' {
                 let number = format_star_argument(instance, &items, right, &mut argument_index)?;
-                precision = Some(if number < 0 { 0 } else { number as usize });
+                precision =
+                    Some(crate::executor::format::percent_star_precision(instance, number)?);
                 cursor += 1;
             } else {
                 let mut value = 0u64;
@@ -246,10 +245,6 @@ pub(crate) fn percent_format(
         }
         let conversion = characters[cursor];
         cursor += 1;
-        if conversion == '%' {
-            out.push('%');
-            continue;
-        }
         // 取实参
         let value: NonNull<Header> = if let Some(key) = &key {
             if positional_used {
@@ -348,6 +343,7 @@ pub(crate) fn percent_format(
                 let upper = conversion == 'X';
                 let (negative, digits) =
                     integer_digits(instance, value, base, upper, conversion, base != 10)?;
+                let digits = crate::executor::format::pad_digits_precision(digits, precision);
                 let sign = if negative {
                     "-".to_owned()
                 } else if plus {
@@ -373,7 +369,14 @@ pub(crate) fn percent_format(
                 continue;
             }
             'f' | 'F' | 'e' | 'E' | 'g' | 'G' => {
-                let body = float_digits(instance, value, conversion, precision.unwrap_or(6))?;
+                let body = float_digits(
+                    instance,
+                    value,
+                    conversion,
+                    precision.unwrap_or(6),
+                    alternate,
+                    false,
+                )?;
                 (String::new(), body)
             }
             other => {
@@ -477,7 +480,8 @@ pub(crate) fn unsupported_operand(
                     instance.current_site()
                 );
             }
-            format!("unsupported operand type(s) for {symbol}: '{left_name}' and '{right_name}'")
+            let operator = if matches!(symbol, "**" | "pow") { "** or pow()" } else { symbol };
+            format!("unsupported operand type(s) for {operator}: '{left_name}' and '{right_name}'")
         },
     )
 }

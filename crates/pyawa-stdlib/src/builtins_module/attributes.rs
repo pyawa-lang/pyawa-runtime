@@ -207,24 +207,19 @@ pub(crate) fn sum_native(
         None => instance.new_int(0),
     };
     for item in items_of(instance, args[0])? {
-        let next = instance.add_values(total, item);
+        // 与 `+` 同一套数值塔／协议（Fraction、Decimal、`__radd__`、任意精度 int）。
+        let next = pyawa_core::executor::arithmetic::arithmetic_public(
+            instance, total, item, "+", 0,
+        );
+        instance.release(item);
         match next {
-            Some(value) => {
+            Ok(value) => {
                 instance.release(total);
-                instance.release(item);
                 total = value;
             }
-            None => {
-                // **先取类型名、再释放**（round 133 真 UAF 修 ✗）：先前先 `release(item)` 再
-                // `type_name(item)` ⇒ 读已释放对象（`test_statistics` 的 sum(混类型) 实测 SIGSEGV ✓）。
-                let message = format!(
-                    "unsupported operand type(s) for +: '{}' and '{}'",
-                    type_name(instance, total),
-                    type_name(instance, item)
-                );
+            Err(error) => {
                 instance.release(total);
-                instance.release(item);
-                return Err(instance.raise_builtin_error("TypeError", &message));
+                return Err(error);
             }
         }
     }

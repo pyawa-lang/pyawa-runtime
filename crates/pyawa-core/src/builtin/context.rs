@@ -444,29 +444,9 @@ pub fn locals_native(
     };
     // SAFETY: 当前帧由实例在 execute 期间持有，存活 ✓。
     let frame = unsafe { &*frame_header.as_ptr().cast::<Frame>() };
-    // **模块层**：`locals() is globals()` ✓（命名空间就是全局映射 ✓）。
-    if frame.globals().is_none() {
-        if let Some(namespace) = frame.namespace() {
-            return Ok(instance.retain(namespace));
-        }
-    }
-    let mapping = instance.new_dict();
-    let Some(code_header) = frame.code() else {
-        return Ok(mapping);
-    };
-    // SAFETY: 帧持有一份 code 引用（BC-42），帧存活期间有效 ✓。
-    let code = unsafe { &*code_header.as_ptr().cast::<crate::code::CodeObject>() };
-    for slot in 0..frame.local_count() {
-        let Some(name) = code.varname(slot) else {
-            continue;
-        };
-        let Ok(Some(value)) = frame.local(slot) else {
-            continue;
-        };
-        // `dict_set` 自己会 retain 值 ✓，键由这里造 ✓。
-        instance.dict_set(mapping, name, value);
-    }
-    Ok(mapping)
+    // 模块／类帧 ⇒ 活命名空间；函数帧 ⇒ 含 freevar、cell 已解引用的快照（round 44，
+    // 与 `sys._getframe().f_locals` 共用 `locals_snapshot` 这一处真相）。
+    Ok(frame.locals_snapshot(instance))
 }
 
 #[cfg(test)]

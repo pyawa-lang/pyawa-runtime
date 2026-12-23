@@ -1,6 +1,47 @@
 // SPDX-FileCopyrightText: 2026 hyhpdyr
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use super::*;
+
+fn call_protocol(
+    instance: &Instance,
+    receiver: NonNull<Header>,
+    name: &str,
+    arguments: &[NonNull<Header>],
+) -> Result<Option<NonNull<Header>>, ExecError> {
+    let Some(method) = instance.attribute_optional_of(receiver, name)? else {
+        return Ok(None);
+    };
+    let outcome = pyawa_core::executor::call::call_value(instance, method, arguments, &[]);
+    instance.release(method);
+    let result = outcome?;
+    if result == instance.not_implemented() {
+        instance.release(result);
+        Ok(None)
+    } else {
+        Ok(Some(result))
+    }
+}
+
+fn ternary_pow(instance: &Instance, args: &[NonNull<Header>]) -> Result<NonNull<Header>, ExecError> {
+    if let Some(result) = call_protocol(instance, args[0], "__pow__", &args[1..])? {
+        return Ok(result);
+    }
+    if let Some(result) = call_protocol(instance, args[1], "__rpow__", &[args[0], args[2]])? {
+        return Ok(result);
+    }
+    let names: Vec<String> = args
+        .iter()
+        .map(|value| instance.type_name(instance.type_of(*value)))
+        .collect();
+    Err(instance.raise_builtin_error(
+        "TypeError",
+        &format!(
+            "unsupported operand type(s) for ** or pow(): '{}', '{}', '{}'",
+            names[0], names[1], names[2]
+        ),
+    ))
+}
+
 /// `pow(base, exp)`（第 152 轮）：**整数面** ✓（`pow(2, 10)` ✓；三参数（模）随后补 ✗）。
 pub(crate) fn pow_native(
     instance: &Instance,
@@ -42,27 +83,40 @@ pub(crate) fn pow_native(
             .ok_or_else(|| instance.raise_builtin_error("TypeError", "pow() 的底数无法转浮点"))?;
         let exponent = float_exponent
             .ok_or_else(|| instance.raise_builtin_error("TypeError", "pow() 的指数无法转浮点"))?;
-        let result = base.powf(exponent);
-        if base == 0.0 && exponent < 0.0 {
+        if base == 0.0 && exponent.is_finite() && exponent < 0.0 {
             return Err(instance.raise_builtin_error(
                 "ZeroDivisionError",
                 "0.0 cannot be raised to a negative power",
             ));
         }
-        return Ok(instance.new_float(result));
+        if base < 0.0 && base.is_finite() && exponent.is_finite() && exponent.fract() != 0.0 {
+            return pyawa_core::executor::arithmetic::complex_power(
+                instance,
+                (base, 0.0),
+                (exponent, 0.0),
+            );
+        }
+        return Ok(instance.new_float(base.powf(exponent)));
     }
-    if args.len() == 3 && (wants_float || is_float_input(args[0]) || is_float_input(args[1])) {
+    if args.len() == 3
+        && (wants_float
+            || is_float_input(args[0])
+            || is_float_input(args[1])
+            || is_float_input(args[2]))
+    {
         return Err(instance.raise_builtin_error(
             "TypeError",
             "pow() 3rd argument not allowed unless all arguments are integers",
         ));
     }
-    let base = instance
-        .int_of(args[0])
-        .ok_or_else(|| instance.raise_builtin_error("TypeError", "pow() 只接整数或浮点"))?;
-    let exponent = instance
-        .int_of(args[1])
-        .ok_or_else(|| instance.raise_builtin_error("TypeError", "pow() 只接整数或浮点"))?;
+    if args.len() == 3 && !args.iter().all(|value| instance.int_of(*value).is_some()) {
+        return ternary_pow(instance, args);
+    }
+    let (Some(base), Some(exponent)) = (instance.int_of(args[0]), instance.int_of(args[1])) else {
+        return pyawa_core::executor::arithmetic::arithmetic_public(
+            instance, args[0], args[1], "**", 0,
+        );
+    };
     let base = base.to_bigint();
     let exponent = exponent.to_bigint();
     // **两参**：任意精度快速幂 ✓（第 406 轮：先前是 `i64` 的 `wrapping_mul` 循环 ✗ ⇒
@@ -225,6 +279,29 @@ pub(crate) fn divmod_native(
             &format!("unsupported operand type(s) for divmod(): '{left}' and '{right}'"),
         ));
     }
+    // **用户 `__divmod__`／`__rdivmod__` 协议**：Fraction 等类型自己实现，必须在数值快路之前问。
+    if instance.is_user_type_object(instance.type_of(args[0]))
+        || instance.is_user_type_object(instance.type_of(args[1]))
+    {
+        if let Some(result) = call_protocol(instance, args[0], "__divmod__", &[args[1]])? {
+            return Ok(result);
+        }
+        if let Some(result) = call_protocol(instance, args[1], "__rdivmod__", &[args[0]])? {
+            return Ok(result);
+        }
+        let left_numeric = instance.int_of(args[0]).is_some()
+            || instance.float_value(args[0]).is_some();
+        let right_numeric = instance.int_of(args[1]).is_some()
+            || instance.float_value(args[1]).is_some();
+        if !(left_numeric && right_numeric) {
+            let left = instance.type_name(instance.type_of(args[0]));
+            let right = instance.type_name(instance.type_of(args[1]));
+            return Err(instance.raise_builtin_error(
+                "TypeError",
+                &format!("unsupported operand type(s) for divmod(): '{left}' and '{right}'"),
+            ));
+        }
+    }
     // **浮点面**（round 87）：`divmod(7.3, 2)` ⇒ `(3.0, 1.3000…)` ✓（参照：商向下取整为 float ✓、
     // 余数与被除数同号规则按 CPython 的 `fmod` ＋ 修正 ✓）。`test_abstract_numbers` 的 `MyReal`
     // 用 `float()` 参与 ✓。
@@ -318,68 +395,6 @@ pub(crate) fn divmod_native(
 ///
 /// **半数取偶**用 [`f64::round_ties_even`] ✓（Rust 1.77 起有 ✓）——与参照一致 ✓（不是 `round()` 的
 /// "远离零" ✗）。
-pub(crate) fn round_native(
-    instance: &Instance,
-    _bound: Option<NonNull<Header>>,
-    args: &[NonNull<Header>],
-    _kwargs: &[(NonNull<Header>, NonNull<Header>)],
-) -> Result<NonNull<Header>, ExecError> {
-    need_args(instance, "round", args, 1)?;
-    let digits = match args.get(1) {
-        None => None,
-        Some(value) => match instance.int_value(*value) {
-            Some(digits) => Some(digits),
-            None => {
-                // 照参照：**`bool` 也算整数** ✓（`int_value` 的口径 ✓）；`float` ⇒ 这条消息 ✓
-                let what = instance.type_name(instance.type_of(*value));
-                return Err(instance.raise_builtin_error(
-                    "TypeError",
-                    &format!("'{what}' object cannot be interpreted as an integer"),
-                ));
-            }
-        },
-    };
-    // **`int` 一族**：有没有 `ndigits` 都返回 `int` ✓（本层没有大整数 ⇒ 原样返回 ✓）
-    if let Some(number) = instance.int_value(args[0]) {
-        return Ok(instance.new_int(number));
-    }
-    let Some(number) = instance.float_value(args[0]) else {
-        let what = instance.type_name(instance.type_of(args[0]));
-        return Err(instance.raise_builtin_error(
-            "TypeError",
-            &format!("type {what} doesn't define __round__ method"),
-        ));
-    };
-    match digits {
-        None => Ok(instance.new_int(number.round_ties_even() as i64)),
-        Some(digits) if digits >= 0 => {
-            // **照参照：按"正确的十进制舍入"** ✓ —— 不是 `number * 10**n` 缩放 ✗。
-            // 实测差异：`round(2.675, 2)` 参照给 `2.67` ✓（`2.675` 的二进制真值是
-            // `2.67499999999999982…` ⇒ 十进制第 3 位就**不到半** ✓）；而"先乘 100"会得到
-            // **正好 267.5** ✗（本层与参照都是 267.5 ✓ 实测过 ✓）⇒ 半数取偶给 268 ⇒ `2.68` ✗。
-            // Rust 的 `{:.n}` 用**精确值**做十进制舍入 ✓ ⇒ 与参照同路 ✓。
-            let precision = digits.min(17) as usize;
-            let text = format!("{number:.precision$}");
-            match text.parse::<f64>() {
-                Ok(rounded) => Ok(instance.new_float(rounded)),
-                Err(_) => Ok(instance.new_float(number)),
-            }
-        }
-        Some(digits) => {
-            // `ndigits < 0`：`format!` 做不了 ⇒ 照参照按 10 的幂缩放 ✓（`round(1234.5678, -2)`
-            // ⇒ `1200.0` ✓，这一格缩放与参照一致 ✓ 实测过 ✓）。
-            // `digits` 是**负数** ⇒ 步长是 `10^(-digits)` ✓（`round(1234.5678, -2)` ⇒ 步长 100 ✓
-            // ⇒ `1200.0` ✓）。先前写成 `10^digits`（＝0.01 ✗）⇒ 除以 0.01 等于乘 100 ✗ ⇒
-            // 得到 `1234.57` ✗（实测抓到的 ✓）。
-            let scale = 10f64.powi((-digits).clamp(0, 308) as i32);
-            if scale == 0.0 || !scale.is_finite() {
-                return Ok(instance.new_float(number));
-            }
-            Ok(instance.new_float((number / scale).round_ties_even() * scale))
-        }
-    }
-}
-
 /// `next(iterator[, default])`（第 142 轮；round 294 修 `StopIteration.value`）：推进语义在
 /// 核心的 `next_value`（`for` 循环与 `next()` 共用同一套内建迭代器推进；差别只在耗尽时
 /// `StopIteration` 的处置 —— `next()` 要把生成器 `return` 值作为 `.value` **原样**抛回／有

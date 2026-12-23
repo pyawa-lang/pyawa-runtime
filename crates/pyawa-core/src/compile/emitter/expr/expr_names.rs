@@ -249,7 +249,38 @@ impl Emitter {
                     self.emit_indexed(*span, "LOAD_FAST_BORROW", slot);
                     return Ok(());
                 }
-                if let Some(slot) = self.deref_slot(name) {
+                // **`global` 声明优先**（round 44）：同一名字即使被探针误装进 free 槽，也应按
+                // 全局读（`global y` 的函数体内不能变成闭包；`test_scope.testGlobalInParallelNestedFunctions`
+                // 与 `testScopeOfGlobalStmt` 的根因）。类体同理。
+                if self.global_names.iter().any(|item| item == name) {
+                    let index = self.intern_name(name);
+                    self.emit_shifted(*span, "LOAD_GLOBAL", index << 1);
+                    return Ok(());
+                }
+                if self.kind == ScopeKind::Class {
+                    // **类体名字解析**（round 44，3.14 的 `LOAD_FROM_DICT_OR_DEREF` 形态）：
+                    //   · `nonlocal x` ⇒ 闭包 cell `LOAD_DEREF`
+                    //   · 类体本层绑过 `x`（含 `del x`）⇒ `LOAD_NAME`（即使同时是方法捕获的
+                    //     外层局部——参照实测 `y = x; x = 12` 先读类命名空间）
+                    //   · 其余 freevar（只被方法捕获、自己不在类体绑定）⇒ 先查类命名空间，
+                    //     再退闭包：`LOAD_LOCALS; LOAD_FROM_DICT_OR_DEREF <slot>`
+                    //     （`testClassNamespaceOverridesClosure`：`locals()["x"]=43; y=x` ⇒ 43）
+                    let nonlocal = self.class_nonlocals.iter().any(|item| item == name);
+                    if !nonlocal && self.class_locals.iter().any(|item| item == name) {
+                        let index = self.intern_name(name);
+                        self.emit_indexed(*span, "LOAD_NAME", index);
+                        return Ok(());
+                    }
+                    if let Some(slot) = self.deref_slot(name) {
+                        if nonlocal {
+                            self.emit_indexed(*span, "LOAD_DEREF", slot);
+                        } else {
+                            self.emit_named(*span, "LOAD_LOCALS", 0);
+                            self.emit_indexed(*span, "LOAD_FROM_DICT_OR_DEREF", slot);
+                        }
+                        return Ok(());
+                    }
+                } else if let Some(slot) = self.deref_slot(name) {
                     // cell／自由变量 ⇒ `LOAD_DEREF`（闭包；第 292 轮）
                     self.emit_indexed(*span, "LOAD_DEREF", slot);
                     return Ok(());
@@ -262,9 +293,7 @@ impl Emitter {
                 }
                 // **`global` 声明的名字**（第 115 轮）：**任何作用域**（含模块层 ✓）读它都走
                 //   `LOAD_GLOBAL` ✓ —— 实测 `global a` 后 `print(a)` 是 `LOAD_GLOBAL` ✓。
-                if self.kind == ScopeKind::Function
-                    || self.global_names.iter().any(|item| item == name)
-                {
+                if self.kind == ScopeKind::Function {
                     // **`LOAD_GLOBAL`**（`BC-57`）：读非局部名走它——
                     // oparg 的低位是"压 NULL"标志 ⇒ 纯取值就是 `下标 << 1`（实测）
                     let index = self.intern_name(name);

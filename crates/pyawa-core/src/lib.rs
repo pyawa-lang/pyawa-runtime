@@ -17,14 +17,19 @@ pub use builtin::dict::dict_fromkeys_native;
 pub use builtin::object::object_dir_native;
 pub use builtin::object::object_comparison_not_implemented_native;
 pub use builtin::object::object_getstate_native;
+pub use builtin_objects::bytearray_copy_native;
+pub use builtin::set::set_copy_type_native;
 pub use builtin::object::object_reduce_native;
 pub use builtin::object::object_sizeof_native;
+pub use builtin::object::hash_object_identity;
 pub use builtin::object::object_init_native;
 // **`builtins.compile()`**（task-43）：stdlib 的 `compile` 注册与 `exec`/`eval` 的 code 对象分支用它。
 pub use builtin::compile::{
     compile_native, eval_code_public, eval_source_public, exec_code_public, implicit_namespaces,
     is_code_object,
 };
+/// PEP 263 源码字节解码（`compile(bytes)`／`exec(bytes)`／文件导入共用）。
+pub use builtin::source_encoding::decode_source_bytes;
 pub use builtin::dict::dict_init_native;
 pub use builtin::object::object_text_native;
 pub use builtin_objects::str_method_native;
@@ -42,8 +47,25 @@ pub use builtin_objects::{
 };
 pub use builtin::function::function_descriptor_get;
 pub use builtin_objects::weakref_dunder_new;
+pub use builtin_objects::proxy_create;
+pub use builtin_objects::proxy_dunder_delattr;
+pub use builtin_objects::proxy_dunder_rmatmul;
+pub use builtin_objects::proxy_dunder_next;
+pub use builtin_objects::proxy_dunder_ne;
+pub use builtin_objects::proxy_dunder_matmul;
+pub use builtin_objects::proxy_dunder_iter;
+pub use builtin_objects::proxy_dunder_imatmul;
+pub use builtin_objects::proxy_dunder_ifloordiv;
+pub use builtin_objects::proxy_dunder_floordiv;
+pub use builtin_objects::proxy_dunder_eq;
+pub use builtin_objects::proxy_dunder_dir;
+pub use builtin_objects::proxy_dunder_bytes;
+pub use builtin_objects::proxy_dunder_setattr;
+pub use builtin_objects::proxy_target;
 /// **Unicode 大小写映射**（`tools/gen_unicode.py` 生成；`P3-42` round 44）。
 pub mod unicode_case;
+pub mod unicode_printable;
+pub mod unicode_decimal;
 pub use builtin_objects::{
     weakref_hash_state, weakref_key_hash_state, weakref_state, weakref_store_hash,
     weakref_store_key_hash, weakref_target,
@@ -54,6 +76,10 @@ pub use builtin_objects::cache_builtin_iterator_function;
 pub use builtin_objects::zip_new;
 pub use builtin_objects::dir_new;
 pub use builtin_objects::enumerate_new;
+pub use builtin_objects::enumerate_dunder_new_native;
+pub use builtin_objects::function_dunder_new_native;
+pub use builtin_objects::native_format_complex;
+pub use builtin_objects::{enumerate_iter_native, enumerate_next_native, enumerate_reduce_native};
 pub use builtin_objects::getframe_native;
 pub use builtin_objects::getframemodulename_native;
 pub use builtin_objects::super_new;
@@ -100,6 +126,7 @@ pub mod builtin_types;
 pub mod decode;
 pub mod executor;
 mod format;
+mod format_complex;
 pub mod flags;
 mod frame;
 mod header;

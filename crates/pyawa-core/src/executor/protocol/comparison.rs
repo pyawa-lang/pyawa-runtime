@@ -214,6 +214,19 @@ pub fn compare_public(
     symbol: &str,
     opcode: u8,
 ) -> Result<bool, ExecError> {
+    // 顶层比较的 `x == x`／`x != x`：浮点 NaN 不相等；容器内部仍保留同一对象
+    // 快路（CPython `PyObject_RichCompareBool` 语义）。有自有 `__eq__`／`__ne__`
+    // 的类照常派发，不能被这个特判抢走。
+    if left == right
+        && matches!(symbol, "==" | "!=")
+        && crate::executor::numeric_payload(instance, left).is_some_and(f64::is_nan)
+        && !overrides_compare(instance, left, "__eq__")
+        && !overrides_compare(instance, right, "__eq__")
+        && !overrides_compare(instance, left, "__ne__")
+        && !overrides_compare(instance, right, "__ne__")
+    {
+        return Ok(symbol == "!=");
+    }
     // 相等／不等：**完整协议**（`__eq__`／`__ne__` 派发 ＋ 容器逐元素 ＋ 结构兜底 ✓，round 44）。
     match symbol {
         "==" => return equality_public(instance, left, right),
@@ -395,28 +408,18 @@ pub fn compare_public(
             }
         }
     }
-    // **数值混比**（`float` 与 `int`／`bool`）✓（第 280 轮修 ✗）：参照里 `1.0 > 0` 为真 ✓，
-    // 而先前"两边必须同一族" ✗ ⇒ 报 `TypeError: '>' not supported between instances of 'float' and 'int'` ✗
-    //（实测：`_thread.TIMEOUT_MAX > 0` 当场撞上 ✓）。**NaN** 参与时参照给 `False`（**不是** `TypeError` ✓）。
-    // 大整数超出 `i64` 时本层仍报 `TypeError`（如实 ✓；`P1-11` 的比较面随后补 ✓）。
-    let left_float = instance.float_value(left);
-    let right_float = instance.float_value(right);
-    if left_float.is_some() || right_float.is_some() {
-        let as_float = |value: NonNull<Header>, float: Option<f64>| {
-            float.or_else(|| instance.int_value(value).map(|integer| integer as f64))
+    // **数值混比**（float 与 int／bool）：精确的 BigInt↔f64 比较（含巨大整数、inf 与 NaN）。
+    if let Some(ordering) = crate::executor::values::mixed_float_ordering(instance, left, right) {
+        let Some(ordering) = ordering else {
+            return Ok(false);
         };
-        if let (Some(a), Some(b)) = (as_float(left, left_float), as_float(right, right_float)) {
-            let Some(ordering) = a.partial_cmp(&b) else {
-                return Ok(false);
-            };
-            return Ok(match symbol {
-                "<" => ordering.is_lt(),
-                "<=" => ordering.is_le(),
-                ">" => ordering.is_gt(),
-                ">=" => ordering.is_ge(),
-                _ => false,
-            });
-        }
+        return Ok(match symbol {
+            "<" => ordering.is_lt(),
+            "<=" => ordering.is_le(),
+            ">" => ordering.is_gt(),
+            ">=" => ordering.is_ge(),
+            _ => false,
+        });
     }
     let left_int = instance.int_of(left);
     let right_int = instance.int_of(right);

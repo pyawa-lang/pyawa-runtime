@@ -3,6 +3,10 @@
 use super::*;
 pub const NAME: &str = "builtins";
 
+/// `enumerate` 的参照文档（3.14.4）。
+const ENUMERATE_DOC: &str = "Return an enumerate object.\n\n  iterable\n    an object supporting iteration\n\nThe enumerate object yields pairs containing a count (from start, which\ndefaults to zero) and a value yielded by the iterable argument.\n\nenumerate is useful for obtaining an indexed list:\n    (0, seq[0]), (1, seq[1]), (2, seq[2]), ...";
+
+
 /// 本模块落地的内建函数名（按名字排序；测试与合约核对用）。
 pub const IMPLEMENTED: &[&str] = &[
     "abs", "all", "any", "ascii", "bin", "bool", "callable", "chr", "dict", "dir", "enumerate", "float", "delattr", "format", "getattr", "hasattr", "hash", "aiter", "anext",
@@ -140,6 +144,13 @@ pub fn build(instance: &Instance) -> NonNull<Header> {
             instance.dict_set(namespace, entry.name, ty.cast());
         }
     }
+    // **历史异常别名**（CPython 3.14 仍保留）：`EnvironmentError is OSError`、`IOError is OSError`。
+    // 它们不在 `TS-41` 的类型表里（不是独立类型），只是内建名字空间里的同一个类型对象。
+    if let Some(os_error) = instance.type_named("OSError") {
+        for alias in ["EnvironmentError", "IOError"] {
+            instance.dict_set(namespace, alias, os_error.cast());
+        }
+    }
     // **`classmethod`**（第 158 轮）：与 `slice`／`object` 同一手法 ✓（类型在引导期已登记 ✓）。
     // **先 `retain` 再交给字典** ✓（第 274 轮真 bug ✗）：`dict_set` 走的是"**接管**一份引用"的规矩 ✓
     // ⇒ 直接传 `type_named` 的**借用**视图 ✗ ⇒ 字典以为自己持有、注册表也以为 ✓ ⇒ 双双释放 ✗
@@ -181,7 +192,7 @@ pub fn build(instance: &Instance) -> NonNull<Header> {
     // `type` 也改指**元类型** ✓（第 183 轮：劫持"调用类"的毛病已修 ✓ ——
     // `call_callable` 现在只在**元类型自身**被调用时走它的 call 槽 ✓，`C(...)` 一律走实例化 ✓）。
     // **逐个改指** ✓（第 184 轮：一次一个名字 ＋ 每次跑闸门 ✓ —— 第 181 轮一次五个当场红 ✗）。
-    for name in ["int", "dict", "type", "list", "tuple", "set", "frozenset", "str", "range", "memoryview", "complex", "float", "bool", "bytes", "bytearray", "slice", "object"] {
+    for name in ["int", "dict", "type", "list", "tuple", "set", "frozenset", "str", "range", "memoryview", "complex", "float", "bool", "bytes", "bytearray", "slice", "object", "enumerate"] {
     // **`str` 已改指** ✓（第 185 轮：`str_new` 的构造槽补齐了 ✓ —— 第 184 轮退回的原因 ✓）。
         if let Some(ty) = instance.type_named(name) {
             instance.dict_set(namespace, name, ty.cast());
@@ -291,6 +302,57 @@ pub fn build(instance: &Instance) -> NonNull<Header> {
             complex_dunder_new_native as pyawa_core::NativeFn,
         );
         instance.set_type_attribute(complex_type, "__new__", own);
+        let format_method = make_native(
+            instance,
+            "__format__",
+            pyawa_core::native_format_complex as pyawa_core::NativeFn,
+        );
+        instance.set_type_attribute(complex_type, "__format__", format_method);
+    }
+
+    // function 类型也可构造：`types.FunctionType(...)` 给 annotationlib 重建注解函数。
+    if let Some(function_type) = instance.type_named("function") {
+        let own = make_native(instance, "__new__", pyawa_core::function_dunder_new_native as pyawa_core::NativeFn);
+        instance.set_type_attribute(function_type, "__new__", own);
+    }
+
+    // **`enumerate.__new__`**（round 51）：类型化后的构造入口（接收 class ＋ 关键字）——
+    // 关键字通道只有 `__new__` 有；`new` 槽只留作无法接收关键字的兜底。
+    if let Some(enumerate_type) = instance.type_named("enumerate") {
+        let own = make_native(
+            instance,
+            "__new__",
+            pyawa_core::enumerate_dunder_new_native as pyawa_core::NativeFn,
+        );
+        instance.set_type_attribute(enumerate_type, "__new__", own);
+        let doc = instance.new_str(ENUMERATE_DOC);
+        instance.set_type_attribute(enumerate_type, "__doc__", doc);
+        // 实例方法放进类型字典 ⇒ `class E(enumerate)` 也能沿 MRO 继承；父类实例的迭代仍走
+        // 迭代器专用快路，属性面与子类协议共用同一批原生函数。
+        if let Some(namespace) = instance.type_namespace(enumerate_type.cast()) {
+            for (name, handler) in [
+                ("__iter__", pyawa_core::enumerate_iter_native as pyawa_core::NativeFn),
+                ("__next__", pyawa_core::enumerate_next_native as pyawa_core::NativeFn),
+                ("__reduce__", pyawa_core::enumerate_reduce_native as pyawa_core::NativeFn),
+                ("__reduce_ex__", pyawa_core::enumerate_reduce_native as pyawa_core::NativeFn),
+            ] {
+                let method = make_native(instance, name, handler);
+                instance.dict_set(namespace, name, method);
+            }
+        }
+    }
+
+    // set/frozenset/bytearray 的类型级 `copy`：`copy.copy` 的 `cls.copy(x)` 路径；
+    // 实例面仍由各类型的 getattr 槽处理。
+    for (name, handler) in [
+        ("set", pyawa_core::set_copy_type_native as pyawa_core::NativeFn),
+        ("frozenset", pyawa_core::set_copy_type_native as pyawa_core::NativeFn),
+        ("bytearray", pyawa_core::bytearray_copy_native as pyawa_core::NativeFn),
+    ] {
+        if let Some(ty) = instance.type_named(name) {
+            let method = make_native(instance, "copy", handler);
+            instance.set_type_attribute(ty, "copy", method);
+        }
     }
 
     // **数据类型的 `__str__`／`__repr__` 进类型字典** ✓（第 411 轮，task-22 G3 ✓）：
@@ -709,8 +771,7 @@ pub(crate) fn is_complex_instance(instance: &Instance, object: NonNull<Header>) 
 //   已对拍；非 ASCII 照 CPython 的"按最大码点选内部宽度"口径：≤0xFF 取 1 字节、≤0xFFFF 取
 //   u16 LE、否则 u32 LE）。**如实偏差**：无哈希随机化。
 // - tuple：CPython 3.8+ 的 xxHash 组合口径（与参照逐值一致，不分进程）；
-// - NaN：参照按对象地址哈希（进程内随机）⇒ 这里用 core 的 `hash_double_value` 口径（0）——
-//   如实登记为偏差（core 的锚点也这么写）；
+// - NaN：按对象身份哈希（与 `object.__hash__` 同口径，进程内随机）✓；
 // - 参照明确不可哈希的 ⇒ `TypeError: unhashable type: 'X'`；其余**未接线**的可哈希内建 ⇒
 //   如实 `NotImplementedError`（不拿身份哈希冒充）；用户类走它的 `__hash__`（身份哈希协议面）。
 pub(crate) const HASH_NONE: i64 = 0x0FCA_86420;

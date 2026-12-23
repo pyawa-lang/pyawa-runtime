@@ -21,11 +21,26 @@ pub(crate) fn module_search_path(instance: &Instance, sys_module: NonNull<Header
     }
 }
 
-
 /// 按 `sys.path` 找模块文件／包（`None` ＝ 没有 ✓）。
-pub(crate) fn locate_source(instance: &Instance, name: &str) -> Option<(String, Option<String>)> {
-    let modules = instance.modules()?;
-    let sys_module = instance.dict_get(modules, "sys")?;
+/// 读一份**源码文件**并按其编码声明解码（PEP 263）；文件不存在 ⇒ `Ok(None)`，
+/// 编码／解码错误 ⇒ 带位置面的 `SyntaxError`。
+fn read_source_file(instance: &Instance, path: &str) -> Result<Option<String>, ExecError> {
+    let Some(bytes) = read_file_bytes_through_fs(instance, path.as_bytes()) else {
+        return Ok(None);
+    };
+    crate::builtin::source_encoding::decode_source_bytes(instance, &bytes, path).map(Some)
+}
+
+pub(crate) fn locate_source(
+    instance: &Instance,
+    name: &str,
+) -> Result<Option<(String, Option<String>)>, ExecError> {
+    let Some(modules) = instance.modules() else {
+        return Ok(None);
+    };
+    let Some(sys_module) = instance.dict_get(modules, "sys") else {
+        return Ok(None);
+    };
     // **带点的名字走父包的 `__path__`**（round 102）：`importlib` 的 loader 收到的是
     // **子模块全名**（`xml.etree`／`xml.etree.ElementTree` ✓），不能拿全名直接拼 `sys.path` ✗
     // （那会去试 `Lib/xml.etree.py` ✓ 永远不中 ✗ ⇒ fresh 导入的模块体静默不执行 ✗）。
@@ -40,13 +55,13 @@ pub(crate) fn locate_source(instance: &Instance, name: &str) -> Option<(String, 
                             .collect();
                         for directory in directories {
                             let file = format!("{directory}/{base}.py");
-                            if let Some(source) = read_file_through_fs(instance, file.as_bytes()) {
-                                return Some((source, None));
+                            if let Some(source) = read_source_file(instance, &file)? {
+                                return Ok(Some((source, None)));
                             }
                             let package_directory = format!("{directory}/{base}");
                             let init = format!("{package_directory}/__init__.py");
-                            if let Some(source) = read_file_through_fs(instance, init.as_bytes()) {
-                                return Some((source, Some(package_directory)));
+                            if let Some(source) = read_source_file(instance, &init)? {
+                                return Ok(Some((source, Some(package_directory))));
                             }
                         }
                     }
@@ -54,22 +69,24 @@ pub(crate) fn locate_source(instance: &Instance, name: &str) -> Option<(String, 
             }
         }
     }
-    let search = module_search_path(instance, sys_module)?;
+    let Some(search) = module_search_path(instance, sys_module) else {
+        return Ok(None);
+    };
     if crate::diag::flag_site!("PYAWA_IMPORT_DEBUG") {
         eprintln!("[locate_source] name={name} paths={search:?}");
     }
     for directory in search {
         let file = format!("{directory}/{name}.py");
-        if let Some(source) = read_file_through_fs(instance, file.as_bytes()) {
-            return Some((source, None));
+        if let Some(source) = read_source_file(instance, &file)? {
+            return Ok(Some((source, None)));
         }
         let package_directory = format!("{directory}/{name}");
         let init = format!("{package_directory}/__init__.py");
-        if let Some(source) = read_file_through_fs(instance, init.as_bytes()) {
-            return Some((source, Some(package_directory)));
+        if let Some(source) = read_source_file(instance, &init)? {
+            return Ok(Some((source, Some(package_directory))));
         }
     }
-    None
+    Ok(None)
 }
 
 /// **把某个模块装进"给定名字空间"**（第 235 轮；`IM-31` 的 **loader** 那半 ✓）：`_bootstrap` 先
@@ -142,13 +159,12 @@ pub(crate) fn raise_syntax_error(instance: &Instance, message: &str, chunk: &str
     }
     crate::executor::raise_object_public(instance, exception)
 }
-
 pub fn exec_module_into_namespace(
     instance: &Instance,
     name: &str,
     namespace: NonNull<Header>,
 ) -> Result<bool, ExecError> {
-    let Some((source, package_directory)) = locate_source(instance, name) else {
+    let Some((source, package_directory)) = locate_source(instance, name)? else {
         return Ok(false);
     };
     if let Some(directory) = package_directory {
@@ -242,8 +258,8 @@ pub fn can_locate_through_bridge(instance: &Instance, name: &str) -> bool {
     entries.iter().any(|directory| {
         let module_file = format!("{directory}/{name}.py");
         let package_file = format!("{directory}/{name}/__init__.py");
-        read_file_through_fs(instance, module_file.as_bytes()).is_some()
-            || read_file_through_fs(instance, package_file.as_bytes()).is_some()
+        read_file_bytes_through_fs(instance, module_file.as_bytes()).is_some()
+            || read_file_bytes_through_fs(instance, package_file.as_bytes()).is_some()
     })
 }
 
@@ -303,11 +319,11 @@ pub fn locate_in_paths(instance: &Instance, name: &str, paths: &[String]) -> Opt
     let base = name.rsplit('.').next().unwrap_or(name);
     for directory in paths {
         let module_file = format!("{directory}/{base}.py");
-        if read_file_through_fs(instance, module_file.as_bytes()).is_some() {
+        if read_file_bytes_through_fs(instance, module_file.as_bytes()).is_some() {
             return Some((false, directory.clone()));
         }
         let package_file = format!("{directory}/{base}/__init__.py");
-        if read_file_through_fs(instance, package_file.as_bytes()).is_some() {
+        if read_file_bytes_through_fs(instance, package_file.as_bytes()).is_some() {
             return Some((true, format!("{directory}/{base}")));
         }
     }
@@ -433,7 +449,7 @@ pub(crate) fn load_module(
         if crate::diag::flag_site!("PYAWA_TRACE_IMPORT") {
             eprintln!("[载入] 试 {file}（模块 {name}）");
         }
-        let Some(source) = read_file_through_fs(instance, file.as_bytes()) else {
+        let Some(source) = read_source_file(instance, &file)? else {
             continue; // 读不到就试下一个候选／下一个入口（`CP-2`／机器错误都当"这里没有" ✓）
         };
         let unit = match crate::compile::compile(

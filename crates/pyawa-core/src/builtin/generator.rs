@@ -249,20 +249,65 @@ pub(crate) unsafe fn generator_throw_native(
             return Err(error);
         }
     };
-    let outcome = if chain.len() > 1 {
-        crate::executor::generator_throw_through_yield_from(
+    let route_result: Result<crate::executor::GeneratorOutcome, ExecError> = (|| {
+        if chain.len() > 1 {
+            // **round 42**：throw 沿委托链下行的整个过程里，链上每层生成器都算
+            // "正在执行"（参照 `gi_running`）——否则内层再次 `yield from` 外层时，
+            // 自委托守卫看不到外层 running，会把外层帧重入（`test_delegating_generators_
+            // claim_to_be_running_with_throw` 的 [0,1,2,3]）。结束后逐层还原。
+            let mut previous = Vec::with_capacity(chain.len());
+            for index in 0..chain.len() {
+                let item = chain.get(index);
+                // SAFETY: 链上每项都是存活生成器。
+                let object = unsafe { &*item.as_ptr().cast::<GeneratorObject>() };
+                previous.push(object.running());
+                object.set_running(true);
+            }
+            let result = crate::executor::generator_throw_through_yield_from(
+                instance,
+                &chain,
+                generator,
+                exception,
+            );
+            for (index, was_running) in previous.into_iter().enumerate() {
+                let item = chain.get(index);
+                // SAFETY: 同上。
+                let object = unsafe { &*item.as_ptr().cast::<GeneratorObject>() };
+                object.set_running(was_running);
+            }
+            return result;
+        }
+        // **非生成器被委托对象**（round 42）：`yield from range(10)`／自定义迭代器。
+        // 链长 1 且挂起在 `yield from` 时，值栈顶可能是非生成器；按 PEP 380 把
+        // `throw` 交给它（`GeneratorExit` 则先 close 它）。
+        let Some(target) = crate::executor::yield_from_target(instance, generator)? else {
+            return crate::executor::resume_generator_with_raise(instance, generator, exception);
+        };
+        // SAFETY: target 是存活对象（新引用）。
+        let target_is_generator = instance
+            .hot_type(HotId::Generator)
+            .is_some_and(|base| instance.is_subtype(instance.type_of(target), base));
+        if target_is_generator {
+            // 生成器但链没有继续（已结束／正在执行）：保持原来的直接抛入语义。
+            // SAFETY: target 是本分支的新引用。
+            unsafe { instance.release_object(target.as_ptr()) };
+            return crate::executor::resume_generator_with_raise(instance, generator, exception);
+        }
+        let result = crate::executor::throw_into_non_generator(
             instance,
-            &chain,
             generator,
+            target,
+            args,
             exception,
-        )
-    } else {
-        crate::executor::resume_generator_with_raise(instance, generator, exception)
-    };
+        );
+        // SAFETY: target 是本分支的新引用。
+        unsafe { instance.release_object(target.as_ptr()) };
+        result
+    })();
     // SAFETY: `thrown_exception` 交来的是**新引用**，`resume_*`／链路由只借用（内部自会 incref）；
     // 用完由本函数归还（先前漏还 ⇒ 每次 `throw` 漏一份实例引用）。
     unsafe { instance.release_object(exception.as_ptr()) };
-    let outcome = outcome?;
+    let outcome = route_result?;
     match outcome {
         crate::executor::GeneratorOutcome::Yielded(value) => Ok(value),
         crate::executor::GeneratorOutcome::Returned(value) => {
@@ -322,6 +367,20 @@ pub(crate) unsafe fn generator_close_native(
                 ))
             }
         };
+    }
+    // **非生成器被委托对象**（round 42）：`gen.close()` 先给它自己的 `close` 机会
+    // （属性查找／调用错误走 unraisable），再把 `GeneratorExit` 抛进本生成器。
+    // 这里也要覆盖 `yield from range(...)` 这类没有 close 的对象。
+    if let Some(target) = crate::executor::yield_from_target(instance, generator)? {
+        // SAFETY: target 是存活对象（新引用）。
+        let target_is_generator = instance
+            .hot_type(HotId::Generator)
+            .is_some_and(|base| instance.is_subtype(instance.type_of(target), base));
+        if !target_is_generator {
+            crate::executor::close_delegated_target(instance, generator, target);
+        }
+        // SAFETY: target 是本分支的新引用。
+        unsafe { instance.release_object(target.as_ptr()) };
     }
     object.mark_finished();
     let exit = exception_instance(instance, "GeneratorExit", Vec::new());

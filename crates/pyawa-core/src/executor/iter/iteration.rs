@@ -9,6 +9,94 @@ pub(crate) fn call_callable_value(
     crate::executor::call::call_callable(instance, function, this, Vec::new(), Vec::new(), 0)
 }
 
+/// **length hint 预检**（round 41）：`list()`／`list.extend`／`bytearray.extend` 在真正迭代前
+/// 按参照的 `PyObject_LengthHint` 口径问一次 `__len__`／`__length_hint__`，让用户代码抛出的
+/// 非 `TypeError`（典型是 `RuntimeError`）原样传播。提示值本身不用（本层容器是增长式 Vec）。
+///
+/// 与参照一致：`__len__` 抛 `TypeError` ⇒ 吞掉并改问 `__length_hint__`；`__length_hint__`
+/// 抛 `TypeError` ⇒ 吞掉；`NotImplemented` ⇒ 视为没有提示。其余异常原样上抛。
+pub(crate) fn length_hint_precheck(
+    instance: &Instance,
+    object: NonNull<Header>,
+) -> Result<(), ExecError> {
+    match instance.length_with_protocol(object) {
+        Ok(Some(_)) => return Ok(()),
+        Ok(None) => {}
+        Err(ExecError::Raised { exception }) => {
+            // SAFETY: exception 是存活对象。
+            let ty = unsafe { exception.get().as_ref() }.ty();
+            if instance
+                .hot_type(HotId::TypeError)
+                .is_some_and(|base| instance.is_subtype(ty, base))
+            {
+                exception.discard();
+            } else {
+                return Err(ExecError::Raised { exception });
+            }
+        }
+        Err(error) => return Err(error),
+    }
+    let object_type = instance.type_of(object).cast::<Header>();
+    let hint = match instance.attribute_optional_of(object_type, "__length_hint__") {
+        Ok(Some(hint)) => hint,
+        Ok(None) => return Ok(()),
+        Err(ExecError::Raised { exception }) => {
+            // SAFETY: exception 是存活对象。
+            let ty = unsafe { exception.get().as_ref() }.ty();
+            if instance
+                .hot_type(HotId::AttributeError)
+                .is_some_and(|base| instance.is_subtype(ty, base))
+            {
+                exception.discard();
+                return Ok(());
+            }
+            return Err(ExecError::Raised { exception });
+        }
+        Err(error) => return Err(error),
+    };
+    let outcome = call_value(instance, hint, &[object], &[]);
+    instance.release(hint);
+    match outcome {
+        Ok(value) => {
+            if value == instance.not_implemented() {
+                instance.release(value);
+                return Ok(());
+            }
+            let Some(number) = instance.int_of(value) else {
+                let name = instance.type_name(instance.type_of(value));
+                instance.release(value);
+                return Err(instance.raise_builtin_error(
+                    "TypeError",
+                    &format!("__length_hint__ must be integer, not {name}"),
+                ));
+            };
+            if number.to_bigint().signum() < 0 {
+                instance.release(value);
+                return Err(instance.raise_builtin_error(
+                    "ValueError",
+                    "__length_hint__() should return >= 0",
+                ));
+            }
+            instance.release(value);
+            Ok(())
+        }
+        Err(ExecError::Raised { exception }) => {
+            // SAFETY: exception 是存活对象。
+            let ty = unsafe { exception.get().as_ref() }.ty();
+            if instance
+                .hot_type(HotId::TypeError)
+                .is_some_and(|base| instance.is_subtype(ty, base))
+            {
+                exception.discard();
+                Ok(())
+            } else {
+                Err(ExecError::Raised { exception })
+            }
+        }
+        Err(error) => Err(error),
+    }
+}
+
 pub fn iter_value(instance: &Instance, iterable: NonNull<Header>) -> Result<NonNull<Header>, ExecError> {
     // SAFETY: iterable 由调用方保证存活。
     let ty = unsafe { iterable.as_ref() }.ty();
@@ -17,32 +105,6 @@ pub fn iter_value(instance: &Instance, iterable: NonNull<Header>) -> Result<NonN
         // SAFETY: 同上。
         unsafe { instance.incref_object(iterable.as_ptr()) };
         return Ok(iterable);
-    }
-    // **`deque` 的迭代**（round 86，参照 `collections.deque`）：直接按 `items` 物化成一个 `list`
-    // 再交给现成的 `list_iterator` ✓（**如实记**：不是参照的 `_deque_iterator`，是**快照** ✓ ——
-    // 迭代中修改 deque 的语义与参照可能不同 ✗；`test_contains`／`in` 这类只读用法完全等价 ✓）。
-    if instance.hot_type(HotId::Deque)
-        .is_some_and(|base| instance.is_subtype(ty, base))
-    {
-        // SAFETY: iterable 由调用方保证存活、类型刚确认是 deque 族（载荷同构 ✓）。
-        let deque = unsafe { &*iterable.as_ptr().cast::<crate::builtin_objects::DequeObject>() };
-        let items: Vec<NonNull<Header>> = deque
-            .items()
-            .into_iter()
-            .map(|item| instance.retain(item))
-            .collect();
-        let snapshot = instance.new_list(items);
-        let iterator_type = iterator_type_for(instance, snapshot)?;
-        // 迭代器要自己那份 list 引用 ✓（本函数不消耗快照 ✓）。
-        // SAFETY: snapshot 是本函数的新引用，存活。
-        unsafe { instance.incref_object(snapshot.as_ptr()) };
-        let iterator = instance.alloc(IteratorObject::new(
-            iterator_type,
-            snapshot,
-            Cell::new(0),
-        ));
-        instance.release(snapshot);
-        return Ok(iterator.into_raw().cast::<Header>());
     }
     // **子类覆写 `__iter__` ⇒ 不能走内建载荷快路**（round 111）：`LyingTuple.__iter__` 只吐 `1`，
     // 但底层元组是 `(2,)` ⇒ 参照 `list(LyingTuple((2,)))` 给 `[1]` ✓；先前按类型族直造
@@ -61,6 +123,7 @@ pub fn iter_value(instance: &Instance, iterable: NonNull<Header>) -> Result<NonN
                         HotId::Dict,
                         HotId::Set,
                         HotId::FrozenSet,
+                        HotId::Deque,
                         HotId::Str,
                         HotId::Bytes,
                         HotId::ByteArray,
@@ -80,6 +143,27 @@ pub fn iter_value(instance: &Instance, iterable: NonNull<Header>) -> Result<NonN
             iterable,
             Cell::new(0),
         ));
+        // **长度守卫**（round 41）：`set`／`deque` 的迭代器在创建时就记下长度；之后每次推进
+        // 比对。`set` 的文案照参照是 `Set changed size during iteration`；deque 是
+        // `deque mutated during iteration`（前者在长度不变只换键的集合形态下可能错过，
+        // 与 set 的迭代实现相同：本层 set 的变更都经 `items` 显式路径）。
+        if instance.hot_type_is(HotId::SetIterator, iterator_type) {
+            let length = instance.length_of(iterable).unwrap_or(0);
+            // SAFETY: iterator 刚分配、本函数独占。
+            iterator.get().arm_length_guard(length);
+        } else if instance.hot_type_is(HotId::DequeIterator, iterator_type) {
+            // **deque 用结构版本守卫**（round 41）：`d[i] = v` 不改版本、不算变更；
+            // `append`／`pop`／`rotate` 等改结构才打断迭代（与参照实测一致）。
+            // SAFETY: 类型身份刚确认，载荷是 DequeObject。
+            let version = unsafe {
+                &*iterable
+                    .as_ptr()
+                    .cast::<crate::builtin_objects::DequeObject>()
+            }
+            .version();
+            // SAFETY: iterator 刚分配、本函数独占。
+            iterator.get().arm_version_guard(version);
+        }
         return Ok(iterator.into_raw().cast::<Header>());
         }
     }

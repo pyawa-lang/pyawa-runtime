@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! **`pyawa check` 子命令验收**（PLAN §10.1；LSP 线①）。
 //!
-//! 钉验收：① 407 语料（`.py`）0 诊断；② 故意写错的 `.pyawa` 一次 ≥2 条类型诊断；
+//! 钉验收：① 493 语料（`.py`）0 诊断；② 故意写错的 `.pyawa` 一次 ≥2 条类型诊断；
 //! ③ `--format=json` 字段齐全；④ 语料步骤在 CI fast（本文件只验命令本身）；⑤ 同一文件
 //! 「`pyawa` 执行」与「`pyawa check`」的**语法**诊断一致；另钉退出码 0／1／2 与 `.py` 无类型诊断。
 
@@ -157,9 +157,12 @@ fn corpus_python_files_have_zero_diagnostics() {
         files.push(root.join("tests/conformance/corpus").join(name));
     }
     assert!(files.len() >= 400, "语料条数异常：{}", files.len());
-    let (code, stdout, stderr) = run_paths(&files);
-    assert_eq!(code, Some(0), "语料应 0 诊断：{stdout}\n{stderr}");
-    assert!(stdout.is_empty(), "{stdout}");
+    // Windows 命令行上限约 32K；493 条路径一次传入会报 error 206。分批不改变检查语义。
+    for chunk in files.chunks(64) {
+        let (code, stdout, stderr) = run_paths(chunk);
+        assert_eq!(code, Some(0), "语料应 0 诊断：{stdout}\n{stderr}");
+        assert!(stdout.is_empty(), "{stdout}");
+    }
 }
 
 #[test]

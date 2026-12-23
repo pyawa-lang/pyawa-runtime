@@ -224,6 +224,8 @@ SPDX-License-Identifier: MIT OR Apache-2.0
     `int(z)` ⇒ `TypeError: int() argument must be a string, a bytes-like object or a real number,
     not 'complex'`；`float(z)` ⇒ `TypeError: float() argument must be a string or a real number,
     not 'complex'`（均照参照）
+  - **历史异常别名**（CPython 3.14）：`EnvironmentError is OSError`、`IOError is OSError`；
+    两个名字都在内建名字空间、指向同一个 `OSError` 类型对象（`TS-41` 类型表不新增条目）
 - **未落地、且不是"忘了"**：
   - **`print` 与任何需要输出通道的内建**：九域里**没有"输出"域**，
     `DESIGN.md` §9 第 20 条的先例是"由 `pa_create`（`pyawa-abi`）创建实例时注入"。**口径未裁**（见下）
@@ -394,12 +396,15 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 - **归属**：指令表的数据与纯函数在 **`pyawa-core`**（`BC-38`：指令集是 VM 的一部分）；
   `pyawa-stdlib` 只是 Python 层的**包装**，**只转发不复制**——复制会造出第二个真相源
   （`crates/pyawa-stdlib/src/opcode.rs` 的文件头写着这条）
-- **`_opcode` 已落地**（导出§2.1 的全部 13 项，另加参照有的 `is_valid`）：
+- **`_opcode` 已落地**（导出 §2.1 的全部 13 项，另加参照有的 `is_valid`／`get_specialization_stats`）：
   - `stack_effect(opcode, oparg=None, *, jump=None)`：转发核心的坑位效应；`jump` 是**仅关键字**
   - `has_arg`／`has_const`／`has_name`／`has_jump`／`has_free`／`has_local`／`has_exc`：转发核心的谓词表
   - `get_intrinsic1_descs()`／`get_intrinsic2_descs()`／`get_special_method_names()`：返回 `list`
     （实测形态）；`get_nb_ops()`：返回 `list`，元素是 `(NB_名字, 符号)` **二元组**
-  - `get_executor(code, offset)`：Pyawa 无 JIT ⇒ **恒 `None`**（§2.1 明文允许）
+  - `get_executor(code, offset)`：Pyawa 无 JIT ⇒ **恒 `None`**（§2.1 明文允许）；
+  - `get_specialization_stats()`：本层不做 CPython 式特化 ⇒ **恒 `None`**；
+  - Python 可见的 `_opcode.stack_effect` 把 Pyawa 专有指令（`PYAWA_SPECIFIC`，如 `CHECK_ASSIGNMENT`）
+    当作未定义 opcode ⇒ `ValueError`（核心表仍供编译器内部使用）。
 - **`_opcode_metadata` 已落地**：`opmap`（名字 → 编号，转发 `OPMAP`）、`HAVE_ARGUMENT`、
   `MIN_INSTRUMENTED_OPCODE`；**`_specializations` 与 `_specialized_opmap` 必须为空 dict**
   （`BC-32`）——⚠ 参照实现的这两个表**非空**（实测 17／84 项），**别把它当期望**（§2.2 的警示）
@@ -626,7 +631,7 @@ schema ＝〔模块 ｜ 合约所在节 ｜ 备注〕；**行＝已落地的模�
 | `_signal` | §5.2.11 | 能力域最小面（记账式：只记录、不投递） |
 | `_posixsubprocess` | §5.2.12 | 能力域最小面（`fork_exec` 未接线） |
 | `select` | §5.2.13 | 能力域最小面（`select` 未接线；导出面收窄） |
-| `array` | §5.2.14 | 纯计算最小面（空数组薄载荷） |
+| `array` | §5.2.14 | 纯计算最小面（B/b 字节存储；其余空数组） |
 | `posix` | §5.2.15 | 能力域（`fs` 域） |
 | `_io` | §5.2.16 | 能力域（`fs` 域；`print` 链路 `CM-26`） |
 | `_sre` | §5.2.17 | 纯计算（`re` 底座） |
@@ -918,15 +923,17 @@ core 不碰平台 ✓），由组合根（CLI）注册域实现后再供 Python 
   - **空数组薄载荷真做**：`array(typecode)` 可构造，`typecode`／`itemsize` 为真值
     （`b/B=1`、`u/w=4`、`h/H=2`、`i/I=4`、`l/L=8`、`q/Q=8`、`f=4`、`d=8`）、`len`＝0、`bool` 为假、
     `repr`／`str` ＝ `array('i')`、`tobytes()` ⇒ `b''`、`tolist()` ⇒ `[]`；
+  - **`B`／`b` 的 bytes/bytearray 初始化**：保存原始字节，`len`／`tobytes()`／`tolist()`／`repr()`
+    按真实内容返回，`float()` 可按数组字节解析；
   - **构造校验文案照参照**：0 参／3 参／关键字拒绝／typecode 非单字符或非 str（含 `None` 的 `not None`
     特形）／非法 typecode 的 `ValueError: bad typecode (must be b, B, u, w, h, H, i, I, l, L, q, Q, f or d)`
     （**注意含 `w`**）／初始值非可迭代的 `'X' object is not iterable`。
-- **如实未接线面（`CM-6`；禁止假数据）**：**只做空数组**——带**非空**初始值构造 ⇒ `NotImplementedError`
-  （"未接线"）；元素级方法（`append`／`extend`／`frombytes`／`fromlist`／`byteswap`／`buffer_info`／
-  `count`／`index`／`insert`／`pop`／`remove`／`reverse`／`tofile`／`fromfile`／`tounicode`／`fromunicode`）
-  **不登记**（缺名＝语义少接线）。因此 `tobytes()`／`tolist()` 恒为空值——**不是编数据**：本层对象长度
-  恒为 0，空数组的这两个返回就是参照真值。**已知偏差**：`typecode`／`itemsize` 是实例属性（参照只读
-  getset，本层可写）；`'u'` 的 DeprecationWarning 不打；原生 `__doc__` 空串。
+- **如实未接线面（`CM-6`；禁止假数据）**：除 `B`／`b` 的 bytes/bytearray 初始化外，非空构造
+  ⇒ `NotImplementedError`（"未接线"）；元素级方法（`append`／`extend`／`frombytes`／`fromlist`／
+  `byteswap`／`buffer_info`／`count`／`index`／`insert`／`pop`／`remove`／`reverse`／`tofile`／`fromfile`／
+  `tounicode`／`fromunicode`）**不登记**（缺名＝语义少接线）。空数组的 `tobytes()`／`tolist()` 返回
+  参照真值。**已知偏差**：`typecode`／`itemsize` 是实例属性（参照只读 getset，本层可写）；`'u'` 的
+  DeprecationWarning 不打；原生 `__doc__` 空串；B/b 之外非空元素存储未接。
 - **验收**：`crates/pyawa-runtime/tests/array_surface_shapes.rs`（面逐行一致 ＋ 如实边界）。
 
 #### 5.2.15 `posix`（**能力域最小面** —— 第 138 轮起分批落）
@@ -1047,9 +1054,10 @@ core 不碰平台 ✓），由组合根（CLI）注册域实现后再供 Python 
 - **已落地面**：注册表 `register`／`lookup`／`register_error`／`lookup_error`（真实现）；
   `ascii_encode`／`ascii_decode`、`latin_1_encode`／`latin_1_decode`、`utf_8_encode`／`utf_8_decode`、
   `charmap_build`／`charmap_decode`／`charmap_encode`、`encode`／`decode` 入口；`errors` 的
-  `strict`／`ignore`／`replace` 三条都接 ✓。
-- **如实未接线面（`CM-6`；禁止伪造）**：UTF-7／UTF-16／UTF-32 一族、`unicode_escape`／
-  `raw_unicode_escape`、带自定义错误处理器的路径 ⇒ 调用即 `NotImplementedError`（只认内建三条）；
+  `strict`／`ignore`／`replace` 三条都接 ✓；`raw_unicode_escape` 编码／解码（bytes／str 输入，
+  `strict`／`ignore`／`replace`／`backslashreplace`）。
+- **如实未接线面（`CM-6`；禁止伪造）**：UTF-7／UTF-16／UTF-32 一族、`unicode_escape` 的完整错误处理、
+  带自定义错误处理器的路径 ⇒ 调用即 `NotImplementedError`（只认内建处理器）；
   名字**必须齐**（`encodings/*` 在类体里就取 `codecs.utf_16_encode` 一类）——缺名/未接线按 `CM-6` 报，
   不给假结果。
 - **验收**：对拍语料 `lib_codecs_basic.py`＋`lib3_encodings_*.py`（124 个 encodings 模块的导入链）；
@@ -1140,15 +1148,20 @@ core 不碰平台 ✓），由组合根（CLI）注册域实现后再供 Python 
 
 - **归属**：**纯计算**（纯 Rust `f64`，不碰平台、不碰能力域）。
 - **能 import**：内建模块；上限榜上 `ModuleNotFoundError: No module named 'math'` 一族的卡点。
-- **已落地面**：**44 个名字**。口径照参照实测：`floor`／`ceil`／`trunc` **返回 `int`**（不是 `float`）；
-  定义域错 ⇒ `ValueError: math domain error`；`log(x, base)` 两实参；`gcd`／`lcm` 任意多个整数；
-  `isqrt`／`factorial` 只接受非负整数（负数消息照参照）；`isnan`／`isinf`／`isfinite` 按 `f64` 自带方法；
-  常量 `e`／`pi`／`tau`／`inf`／`nan`；`fsum`／`sumprod` 已在面内。
-- **如实未接线面（`CM-6`；缺名＝少接线）**：参照是 **62** 个公开名，本层缺 **18** 个：
-  `acosh`／`asinh`／`atanh`／`comb`／`dist`／`erf`／`exp2`／`fma`／`frexp`／`gamma`／`isclose`／
-  `ldexp`／`modf`／`nextafter`／`perm`／`prod`／`remainder`／`ulp`。**不静默给错值**：超出 `i64` 的
-  整数入参如实拒绝（大整数尚未落地）。**已知偏差**：`tan` 等未做特殊值（`±inf`／`nan`）的逐条对拍，
-  随语料增长补。
+- **已落地面**：参照的 **62 个公开名全部齐**。口径照参照实测：`floor`／`ceil`／`trunc` **返回 `int`**
+  （不是 `float`；优先走 `__floor__`／`__ceil__`／`__trunc__` 协议）；定义域错 ⇒ `ValueError`（多数为
+  `math domain error`，三角函数对 `inf` 报 `expected a finite input, got inf`）；`log(x, base)` 两实参；
+  `log`／`log2`／`log10` 对超出 float 范围的正大整数按位宽求值；`gcd`／`lcm`
+  任意多个整数；`isqrt`／`factorial` 只接受非负整数（负数消息照参照）；`isnan`／`isinf`／`isfinite`
+  按 `f64` 自带方法；常量 `e`／`pi`／`tau`／`inf`／`nan`；`fsum`／`sumprod`／`prod`／`modf`／
+  `isclose`／`nextafter`／`ldexp`／`frexp`／`exp2`／`ulp`／`acosh`／`asinh`／`atanh`／`comb`／
+  `dist`／`erf`／`fma`／`gamma`／`perm`／`remainder` 均在面内；`factorial` 走任意精度结果；
+  `fsum` 以 `2**-1074` 为单位精确累加后按最近偶数舍入；
+  数学参数按 `__float__`、整数参数按 `__index__` 转换（Decimal／Fraction／自定义 `__float__`／`__index__`）。
+- **如实未接线面（`CM-6`；禁止伪造）**：无缺名；**已知偏差**：`erf`／`erfc` 与 `gamma`／`lgamma` 用 Cephes 有理逼近／Stirling 展开
+  （在参照测试的 ulp 容差内对齐，末位可能随平台 libm 舍入）；`comb`／`perm` 的乘积迭代
+  上限为 1,000,000（超过报 `OverflowError`）；`factorial` 的参数超过 `i64` 范围报 `OverflowError`；
+  `fma` 走 `f64::mul_add` 的融合舍入。
 - **验收**：对拍语料 `math_module.py`（＋浮点语料 `libtest_floats_failure.py`／`libtest_floats_identical.py`）。
 
 #### 5.2.27 `_random`（**纯计算** —— 第 722 轮）
@@ -1263,11 +1276,12 @@ core 不碰平台 ✓），由组合根（CLI）注册域实现后再供 Python 
   - 上游 `test_csv.test_roundtrip_quoteed_newlines`／`test_roundtrip_escaped_unquoted_newlines` 的
     `lineterminator='\r'` 两格已**转 PASS**（缺口3＝`_io` 的 `TextIOWrapper(newline='')` 已如实
     按 `\r` 断行，§5.2.16）；`_csv` 仍照参照语义**如实报错**（不偷偷容忍）。
-  - 上游 `TestArrayWrites` 4 格错误：`array.array` 的**元素存储**未接线（§5.2.14），与本模块无关。
+  - 上游 `TestArrayWrites` 4 格错误：`array.array` 的**元素存储**仅接 `B`／`b` 字节初始化（§5.2.14），
+    其余形态未接线，与本模块无关。
 - **验收**：`crates/pyawa-runtime/tests/csv_surface_shapes.rs` —— FACE 双侧（本机 `python3` 3.14.4）
   逐行对拍（模块面／方言注册表／`Dialect` 校验文案／读侧各族／写侧各族／`DictReader`／
   `DictWriter`／`Sniffer`），HONEST 面钉住上述 pyawa 独有偏差；`Lib/csv.py` 由
   `python3 tools/sync_lib.py --check` 保证与上游**逐字节一致**（`CX-8`）。上游
   `Lib/test/test_csv.py`：接入前 `import csv` 即 `ModuleNotFoundError`（**0 通过**）⇒ 接入后
   **127 用例：117 通过／0 失败／4 错误／6 跳过**（4 个错误都是 `array.array` 元素存储未接线，
-  §5.2.14；跳过是 `cpython_only`）。
+  §5.2.14；跳过是 `cpython_only`；该记录为仅接 B/b 字节存储前的观测）。

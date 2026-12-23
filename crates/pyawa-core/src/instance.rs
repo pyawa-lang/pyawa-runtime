@@ -178,6 +178,9 @@ pub struct Instance {
     /// **AST 解析回调**（round 86）：`compile(..., PyCF_ONLY_AST)` 的落点。core 不能依赖
     /// stdlib（分层）⇒ 由 `_ast` 模块在引导期登记一个函数指针 ✓（未登记时 compile 照旧报未接线 ✓）。
     ast_parser: Cell<Option<crate::AstParserFn>>,
+    /// **`OSError(errno, …)` 的 errno → 异常子类**（`CM-19`）：core 不依赖 stdlib ⇒ 由
+    /// `errno` 模块安装时登记；未登记时一律 `OSError`。
+    oserror_class_lookup: Cell<Option<fn(&Instance, i64) -> &'static str>>,
     /// **已回收类型的地址登记**（round 130）：孤儿回收把类型从 `types`/`user_types` 摘掉后，**类型本体**
     /// 仍被 `Box::leak` 保留（裸 `ty` 指针仍有效 ✓）；登记在这里让 `assert_live` 认得它 ⇒ 仍在别处的
     /// 计数引用将来释放它时不会被当野指针 ✓（round 129 曾因此悬垂）。
@@ -241,6 +244,11 @@ pub struct Instance {
     /// 一类内建类在参照里有非空签名（`(function, /)` 等）——`inspect.signature(<类>)` 的类分支
     /// 会先读"MRO 里第一个非空 `base.__text_signature__`" ✓。
     type_text_signatures: RefCell<std::collections::HashMap<usize, &'static str>>,
+    /// **类型对象的限定名旁表**：类字典不能放私有键（`enum` 会把非 dunder 当成员，
+    /// `typing.Protocol` 会把 dunder 当非方法成员）⇒ 按类型地址记；类型对象不回收。
+    type_qualnames: RefCell<crate::fast_hash::FastMap<usize, String>>,
+    /// **类型对象的 `__name__` 覆盖值旁表**（`C.__name__ = ...`）。
+    type_name_overrides: RefCell<crate::fast_hash::FastMap<usize, String>>,
     /// **对象级 `__text_signature__` 旁表**（round 86；`AB-54`）：内建函数与**宿主函数**共用
     /// （宿主函数的文本签名由 ABI 在注册时从 `pa_sig` 投影写入 ⇒ 值用 `String`，运行期数据）。
     /// `inspect.signature` 解析内建可调用对象（`object.__init__`／`__new__`／`__init_subclass__`

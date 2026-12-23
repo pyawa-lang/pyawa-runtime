@@ -95,6 +95,12 @@ impl Instance {
     pub fn ast_parser(&self) -> Option<crate::AstParserFn> {
         self.ast_parser.get()
     }
+    pub fn set_oserror_class_lookup(&self, lookup: fn(&Instance, i64) -> &'static str) {
+        self.oserror_class_lookup.set(Some(lookup));
+    }
+    pub(crate) fn oserror_class_for_value(&self, value: i64) -> &'static str {
+        self.oserror_class_lookup.get().map(|lookup| lookup(self, value)).unwrap_or("OSError")
+    }
 
     /// 登记一个类型的 `__slots__` 槽名表（round 147）。
     pub(crate) fn register_type_slots(&self, ty: NonNull<crate::TypeObject>, names: Vec<String>) {
@@ -174,6 +180,20 @@ impl Instance {
         Some(contains)
     }
 
+    /// **`__slots__` 写入门**：属性写快路径（STORE_ATTR 的 IC／形状缓存）在绕过
+    /// [`instance_attribute_set`] 之前必须问一次。只有**精确类型自己声明了** `__slots__`
+    /// 才限制；子类没有声明 `__slots__` 时仍拿实例字典，照参照放行。
+    pub(crate) fn type_slot_allows_write(
+        &self,
+        ty: NonNull<crate::TypeObject>,
+        name: &str,
+    ) -> bool {
+        if unsafe { ty.as_ref() }.slots_declaration() != Some(true) {
+            return true;
+        }
+        self.type_slot_contains(ty, name) != Some(false)
+    }
+
     /// 取"被迭代源类型 → 布局种类"缓存（round 146 性能，见 `iter.rs::source_kind`）。
     pub(crate) fn iterable_source_kind(&self, ty: NonNull<crate::TypeObject>) -> Option<u8> {
         self.iterable_source_kinds
@@ -204,7 +224,7 @@ impl Instance {
     }
 
     /// 同上，入参是类型对象指针的便捷版（round 135）。
-    pub(crate) fn is_user_type_object(&self, ty: NonNull<TypeObject>) -> bool {
+    pub fn is_user_type_object(&self, ty: NonNull<TypeObject>) -> bool {
         self.is_user_type(ty.cast::<Header>())
     }
 

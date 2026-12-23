@@ -108,6 +108,152 @@ pub(crate) fn exception_instance(
 /// 的生成器收尾都给 `StopIteration()`，只有非 `None` 的值才进 `args[0]`（`send()` 与 `next()`
 /// 同一处）。`Some` 那份是**调用方交来的新引用**；转成"无实参"时必须归还它（否则每次 `None`
 /// 收尾漏一份单例引用）。
+/// 取异常实例的载荷（只有 `ExceptionObject` 布局才可强转）。
+fn exception_payload(object: NonNull<Header>, instance: &Instance) -> Option<&'static ExceptionObject> {
+    let ty = instance.type_of(object);
+    // SAFETY: ty 由注册表持有。
+    if unsafe { ty.as_ref() }.instance_size() != core::mem::size_of::<ExceptionObject>() {
+        return None;
+    }
+    // SAFETY: 布局已核验；对象存活。
+    Some(unsafe { &*object.as_ptr().cast::<ExceptionObject>() })
+}
+
+/// 把异常载荷的 `args` 换成给定实参（各自 retain），清掉缓存的 `args` tuple。
+fn replace_exception_args(instance: &Instance, payload: &ExceptionObject, values: &[NonNull<Header>]) {
+    let new_args: Vec<NonNull<Header>> = values
+        .iter()
+        .map(|value| instance.retain(*value))
+        .collect();
+    let old = payload.replace_args(new_args);
+    for value in old {
+        instance.release(value);
+    }
+    if let Some(tuple) = payload.take_args_tuple() {
+        instance.release(tuple);
+    }
+}
+
+/// `__init__` 调用的接收者与实参：类型构造走 `args[0]`，实例方法走 `bound`。
+fn exception_init_receiver<'a>(
+    instance: &Instance,
+    bound: Option<NonNull<Header>>,
+    args: &'a [NonNull<Header>],
+) -> Result<(NonNull<Header>, &'a [NonNull<Header>]), ExecError> {
+    if let Some(receiver) = bound {
+        return Ok((receiver, args));
+    }
+    if let Some((receiver, rest)) = args.split_first() {
+        return Ok((*receiver, rest));
+    }
+    Err(instance.raise_builtin_error(
+        "TypeError",
+        "descriptor '__init__' needs an argument",
+    ))
+}
+
+/// `BaseException.__init__(self, *args)`：把实参写进 `self.args`（覆盖）。
+pub(crate) fn exception_init_native(
+    instance: &Instance,
+    bound: Option<NonNull<Header>>,
+    args: &[NonNull<Header>],
+    kwargs: &[(NonNull<Header>, NonNull<Header>)],
+) -> Result<NonNull<Header>, ExecError> {
+    let (receiver, values) = exception_init_receiver(instance, bound, args)?;
+    if !kwargs.is_empty() {
+        let type_name = instance.type_name(instance.type_of(receiver)).to_owned();
+        return Err(instance.raise_builtin_error(
+            "TypeError",
+            &format!("{type_name}() takes no keyword arguments"),
+        ));
+    }
+    let Some(payload) = exception_payload(receiver, instance) else {
+        // `binascii.Error` 一类**通用属性布局**的异常子类没有 `ExceptionObject` 载荷；
+        // 参照的 `__init__` 对它们仍然只是"成功返回"，实参面由该类型自己的路径维护。
+        let base = instance.hot_type(HotId::BaseException).expect("BaseException 已登记");
+        if instance.is_subtype(instance.type_of(receiver), base) {
+            return Ok(instance.retain(instance.singletons().none()));
+        }
+        return Err(instance.raise_builtin_error(
+            "TypeError",
+            "descriptor '__init__' requires a 'BaseException' object",
+        ));
+    };
+    replace_exception_args(instance, payload, values);
+    Ok(instance.retain(instance.singletons().none()))
+}
+
+/// `ImportError.__init__(self, *args, name=None, path=None)`：只接受 `name`／`path` 关键字。
+pub(crate) fn import_error_init_native(
+    instance: &Instance,
+    bound: Option<NonNull<Header>>,
+    args: &[NonNull<Header>],
+    kwargs: &[(NonNull<Header>, NonNull<Header>)],
+) -> Result<NonNull<Header>, ExecError> {
+    let (receiver, values) = exception_init_receiver(instance, bound, args)?;
+    let type_name = instance.type_name(instance.type_of(receiver)).to_owned();
+    let mut name_value = None;
+    let mut path_value = None;
+    for (key, value) in kwargs {
+        match instance.text_of(*key) {
+            Some("name") => name_value = Some(*value),
+            Some("path") => path_value = Some(*value),
+            _ => {
+                let key = instance.text_of(*key).unwrap_or("?").to_owned();
+                return Err(instance.raise_builtin_error(
+                    "TypeError",
+                    &format!("{type_name}() got an unexpected keyword argument '{key}'"),
+                ));
+            }
+        }
+    }
+    let Some(payload) = exception_payload(receiver, instance) else {
+        let base = instance.hot_type(HotId::BaseException).expect("BaseException 已登记");
+        if instance.is_subtype(instance.type_of(receiver), base) {
+            return Ok(instance.retain(instance.singletons().none()));
+        }
+        return Err(instance.raise_builtin_error(
+            "TypeError",
+            "descriptor '__init__' requires an 'ImportError' object",
+        ));
+    };
+    replace_exception_args(instance, payload, values);
+    let none = instance.singletons().none();
+    for (key, value) in [
+        ("name", name_value.unwrap_or(none)),
+        ("path", path_value.unwrap_or(none)),
+    ] {
+        instance.set_attribute_value(receiver, key, value)?;
+    }
+    Ok(instance.retain(none))
+}
+
+/// `OSError.__init__(self, *args)`：与参照一致，已有 `args` 时不覆盖（`__new__` 可能已解析过）。
+pub(crate) fn oserror_init_native(
+    instance: &Instance,
+    bound: Option<NonNull<Header>>,
+    args: &[NonNull<Header>],
+    kwargs: &[(NonNull<Header>, NonNull<Header>)],
+) -> Result<NonNull<Header>, ExecError> {
+    let (receiver, values) = exception_init_receiver(instance, bound, args)?;
+    // 参照的 `OSError.__init__` 忽略关键字实参（关键字由 `OSError.__new__` 挡）。
+    let _ = kwargs;
+    let Some(payload) = exception_payload(receiver, instance) else {
+        let base = instance.hot_type(HotId::BaseException).expect("BaseException 已登记");
+        if instance.is_subtype(instance.type_of(receiver), base) {
+            return Ok(instance.retain(instance.singletons().none()));
+        }
+        return Err(instance.raise_builtin_error(
+            "TypeError",
+            "descriptor '__init__' requires a 'OSError' object",
+        ));
+    };
+    if payload.args().is_empty() {
+        replace_exception_args(instance, payload, values);
+    }
+    Ok(instance.retain(instance.singletons().none()))
+}
+
 pub(crate) fn stop_iteration(instance: &Instance, value: Option<NonNull<Header>>) -> ExecError {
     let ty = instance.hot_type(HotId::StopIteration)
         .expect("异常层次在引导期已登记");
@@ -135,9 +281,11 @@ pub(crate) fn stop_iteration(instance: &Instance, value: Option<NonNull<Header>>
         Cell::new(false),
         RefCell::new(None),
     ));
+    let exception = object.into_raw().cast::<Header>();
+    crate::executor::runtime::attach_traceback(instance, exception);
     ExecError::Raised {
         // RAII 守卫接管这份新引用（`stop_iteration` 的异常对象由调用方消费/Drop 归还）。
-        exception: crate::raise_guard::RaiseRef::from_owned(instance, object.into_raw().cast::<Header>()),
+        exception: crate::raise_guard::RaiseRef::from_owned(instance, exception),
     }
 }
 

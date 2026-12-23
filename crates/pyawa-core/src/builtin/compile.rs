@@ -5,7 +5,7 @@
 //! 参照签名（3.14.4）：`compile(source, filename, mode, flags=0, dont_inherit=False, optimize=-1)`。
 //!
 //! **最小诚实面**（如实登记的偏差见下）：
-//! - `source`：`str` ✓；`bytes` 按 UTF-8 解码 ✓（参照按编码声明；本层无编码探测 ⇒ 只认 UTF-8）；
+//! - `source`：`str` ✓；`bytes` 按 PEP 263（BOM／前两行 `coding` 注释／默认 UTF-8）解码 ✓，
 //!   AST 对象**未实现** ⇒ 诚实 `NotImplementedError`；
 //! - `mode`：`"exec"`／`"eval"`／`"single"` ✓（`eval` 用"赋值到一个内部名字"包一层，与
 //!   [`crate::Instance::eval_source`] 同一手法；`single` 按 `exec` 处理 ✗ 如实偏差：不打印交互式 repr）；
@@ -18,6 +18,7 @@
 //! 内置在第一个实参是 code 对象时调它们 ✓）。
 
 use crate::HotId;
+use crate::builtin::compile_checks;
 use core::ptr::NonNull;
 
 use crate::CodeObject;
@@ -56,13 +57,8 @@ fn compile_error_text(error: &crate::compile::CompileError) -> String {
 ///
 /// **如实偏差**：行/列是从本层编译器的消息里**尽力**解析的（消息文本尚未与参照逐字对齐）✗；
 /// `text` 取源码对应那一行 ✓。
-fn syntax_error(
-    instance: &Instance,
-    filename: &str,
-    source: &str,
-    message: &str,
-) -> ExecError {
-    // 尽力从消息里取行号／列号（本层消息形如「…（第 1 行，列 2-2）」）。
+/// 从本层编译器的中文消息里尽力解析行／列（消息形如「…（第 1 行，列 2-2）」）。
+fn syntax_location(source: &str, message: &str) -> (i64, i64, i64, String) {
     let mut lineno = 1i64;
     let mut offset = 0i64;
     let mut end_offset = 0i64;
@@ -92,7 +88,33 @@ fn syntax_error(
     let text = source
         .lines()
         .nth((lineno.max(1) - 1) as usize)
-        .unwrap_or("");
+        .unwrap_or("")
+        .to_owned();
+    (lineno, offset, end_offset, text)
+}
+
+/// **把编译器的错误变成参照形状的 `SyntaxError`**（task-43）✓。
+fn syntax_error(
+    instance: &Instance,
+    filename: &str,
+    source: &str,
+    message: &str,
+) -> ExecError {
+    let (lineno, offset, end_offset, text) = syntax_location(source, message);
+    syntax_error_at(instance, filename, message, lineno, offset, end_offset, &text)
+}
+
+/// 与 [`syntax_error_at`] 同形，但异常类型可指定（给 `_IncompleteInputError` 用）。
+fn syntax_like_error_at(
+    instance: &Instance,
+    syntax_type: Option<NonNull<crate::TypeObject>>,
+    filename: &str,
+    message: &str,
+    lineno: i64,
+    offset: i64,
+    end_offset: i64,
+    text: &str,
+) -> ExecError {
     let message_value = instance.new_str(message);
     let filename_value = instance.new_str(filename);
     let text_value = instance.new_str(text);
@@ -108,7 +130,7 @@ fn syntax_error(
         instance.retain(end_lineno_value),
         instance.retain(end_offset_value),
     ]);
-    let Some(syntax_type) = instance.hot_type(HotId::SyntaxError) else {
+    let Some(syntax_type) = syntax_type else {
         return instance.raise_builtin_error("SyntaxError", message);
     };
     let exception = crate::executor::format::new_exception_with_args(
@@ -116,7 +138,6 @@ fn syntax_error(
         syntax_type,
         vec![instance.retain(message_value), location],
     );
-    // 参照的 SyntaxError 属性面（`traceback`／`test_decorators` 读它们 ✓）。
     for (name, value) in [
         ("msg", message_value),
         ("filename", filename_value),
@@ -132,9 +153,54 @@ fn syntax_error(
         );
         instance.release(value);
     }
-    // **`compile()` 的 SyntaxError 也要挂回溯** ✓（round 49；见 `attach_traceback` 的注释）。
     crate::executor::runtime::attach_traceback(instance, exception);
     ExecError::Raised { exception: crate::raise_guard::RaiseRef::from_owned(instance, exception) }
+}
+
+/// 用**显式位置**造 `SyntaxError`：源码解码错误（编码声明／非 UTF-8）没有本层 parser 消息里的
+/// 中文行列标记，直接给出与参照同形的 `filename`／`lineno`／`offset`／`text` 属性。
+pub(crate) fn syntax_error_at(
+    instance: &Instance,
+    filename: &str,
+    message: &str,
+    lineno: i64,
+    offset: i64,
+    end_offset: i64,
+    text: &str,
+) -> ExecError {
+    syntax_like_error_at(
+        instance,
+        instance.hot_type(HotId::SyntaxError),
+        filename,
+        message,
+        lineno,
+        offset,
+        end_offset,
+        text,
+    )
+}
+
+/// 编译期控制流用的 `_IncompleteInputError`（`codeop` 按它判断"还需要更多输入"）。
+fn incomplete_input_error(
+    instance: &Instance,
+    filename: &str,
+    source: &str,
+    location_message: &str,
+) -> ExecError {
+    let (lineno, offset, end_offset, text) = syntax_location(source, location_message);
+    let syntax_type = instance
+        .type_named("_IncompleteInputError")
+        .or_else(|| instance.hot_type(HotId::SyntaxError));
+    syntax_like_error_at(
+        instance,
+        syntax_type,
+        filename,
+        "incomplete input",
+        lineno,
+        offset,
+        end_offset,
+        &text,
+    )
 }
 
 /// 从"测试路径"的 code 模板复制出一个**带给定 filename** 的 code 对象 ✓。
@@ -238,6 +304,15 @@ pub fn exec_code_public(
     globals: Option<NonNull<Header>>,
     locals: NonNull<Header>,
 ) -> Result<NonNull<Header>, ExecError> {
+    // SAFETY: 调用方只把 code object 传进来（builtins 的信号派发已判过类型）。
+    let code_ref = unsafe { &*code.as_ptr().cast::<CodeObject>() };
+    let freevars = code_ref.nfreevars();
+    if freevars != 0 {
+        return Err(instance.raise_builtin_error(
+            "TypeError",
+            &format!("code object requires a closure of exactly length {freevars}"),
+        ));
+    }
     execute_code(instance, code, globals, locals)?;
     Ok(instance.retain(instance.singletons().none()))
 }
@@ -250,6 +325,13 @@ pub fn eval_code_public(
     globals: Option<NonNull<Header>>,
     locals: NonNull<Header>,
 ) -> Result<NonNull<Header>, ExecError> {
+    // SAFETY: 调用方只把 code object 传进来（builtins 的信号派发已判过类型）。
+    if unsafe { &*code.as_ptr().cast::<CodeObject>() }.nfreevars() != 0 {
+        return Err(instance.raise_builtin_error(
+            "TypeError",
+            "code object passed to eval() may not contain free variables",
+        ));
+    }
     execute_code(instance, code, globals, locals)?;
     // 结果落在**帧的命名空间**里（模块帧 ＝ `locals` ✓）——先查 `locals`，再兜底 `globals` ✓
     //（`eval(expr)` 的隐式命名空间：globals 是函数的 `__globals__`、locals 是 `f_locals` 快照 ✗
@@ -390,19 +472,17 @@ pub fn compile_native(
             "compile() missing required argument 'mode' (pos 3)",
         ));
     };
-    // source：str ✓／bytes 按 UTF-8 ✓／AST 对象如实未实现。
+    let Some(filename) = instance.text_of(filename_value).map(str::to_owned) else {
+        return Err(instance.raise_builtin_error(
+            "TypeError",
+            "compile() arg 2 must be a string",
+        ));
+    };
+    // source：str ✓／bytes 按 PEP 263 解码 ✓／AST 对象如实未实现。
     let source = if let Some(text) = instance.text_of(source_value) {
         text.to_owned()
     } else if let Some(bytes) = instance.bytes_value(source_value) {
-        match core::str::from_utf8(bytes) {
-            Ok(text) => text.to_owned(),
-            Err(_) => {
-                return Err(instance.raise_builtin_error(
-                    "SyntaxError",
-                    "compile(): bytes 源码不是合法 UTF-8（本层只认 UTF-8，无编码探测）",
-                ))
-            }
-        }
+        crate::builtin::source_encoding::decode_source_bytes(instance, bytes, &filename)?
     } else {
         let type_name = instance.type_name(instance.type_of(source_value));
         if type_name.contains("AST") || instance.type_name(instance.type_of(source_value)).is_empty() {
@@ -414,12 +494,6 @@ pub fn compile_native(
         return Err(instance.raise_builtin_error(
             "TypeError",
             "compile() arg 1 must be a string, bytes or AST object",
-        ));
-    };
-    let Some(filename) = instance.text_of(filename_value).map(str::to_owned) else {
-        return Err(instance.raise_builtin_error(
-            "TypeError",
-            "compile() arg 2 must be a string",
         ));
     };
     let Some(mode) = instance.text_of(mode_value).map(str::to_owned) else {
@@ -447,9 +521,9 @@ pub fn compile_native(
     };
     // **`flags` 的已知位**（`P3-42`）：
     // * 参照内部位：`PyCF_DONT_IMPLY_DEDENT`(0x200)／`PyCF_ALLOW_INCOMPLETE_INPUT`(0x4000)
-    //   —— `Lib/codeop.py` 正是靠它们（先前一律 `ValueError: compile(): unrecognised flags` ✗
-    //   ⇒ `test_codeop.test_filename` ERROR ✗）。本层解析器是整段解析、不区分交互式补全 ⇒
-    //   **收下但按普通编译处理**（如实记 ✗：不实现"不完整输入"的交互语义）；
+    //   —— `Lib/codeop.py` 正是靠它们。round 43 起实现不完整输入判定：编译错误按词法／
+    //   错误文本分类后抛 `_IncompleteInputError`（判据见 `compile_checks`）；两者同给时
+    //   `single` 的复合语句还要求末尾换行；
     // * `PyCF_ONLY_AST`(0x400)／`PyCF_ALLOW_TOP_LEVEL_AWAIT`(0x2000) —— 已知但**尚未接线**
     //   ⇒ 诚实 `NotImplementedError`；
     // * `__future__` 的 `CO_FUTURE_*` 位（`Lib/__future__.py` 的 `compiler_flag`，0x10 与
@@ -516,38 +590,61 @@ pub fn compile_native(
         })?,
     };
     let optimization = u8::try_from(optimize.clamp(0, 2)).unwrap_or(0);
-    // `eval` 模式：赋值到内部名字（与 `Instance::eval_source` 同一手法 ✓）。
-    let wrapped = if mode == "eval" {
-        format!("{EVAL_RESULT_NAME} = (\n{source}\n)\n")
-    } else {
-        source
-    };
+    // **`SyntaxWarning`**（round 43）：非法转义 / `is` 与字面量比较。先于编译发；过滤成
+    // error 时 `warn_explicit` 抛出的 SyntaxWarning 转成 `SyntaxError` 返回（与参照一致）。
+    compile_checks::emit_syntax_warnings(instance, &source, &filename)?;
+    // `eval` 模式：赋值到内部名字（与 `Instance::eval_source` 同一手法 ✓）。保留 `source`
+    // 本体给诊断（不完整判定／SyntaxWarning 只该看调用者给的源码）。
+    let eval_wrapped = (mode == "eval").then(|| format!("{EVAL_RESULT_NAME} = (\n{source}\n)\n"));
+    let wrapped: &str = eval_wrapped.as_deref().unwrap_or(source.as_str());
     // **`single` 模式**：顶层表达式语句要经 `sys.displayhook` 显示（参照的交互模式 ✓）——
     // 走 `compile_interactive`（round 51）；先前按 exec 处理 ✗ ⇒ doctest 的每个表达式都
     // "Got nothing" ✗（`test_unpack_ex`／`test_pep646_syntax` 的 1F 就是这条）。
-    let unit = if mode == "single" {
-        crate::compile::compile_interactive(
-            &wrapped,
+    let map_compile_error = |error: crate::compile::CompileError| -> ExecError {
+        if let crate::compile::CompileError::Memory(message) = &error {
+            return instance.raise_builtin_error("MemoryError", message);
+        }
+        let parser_message = compile_error_text(&error);
+        if flags & PYCF_ALLOW_INCOMPLETE_INPUT != 0
+            && compile_checks::compile_error_indicates_incomplete(&parser_message, &source)
+        {
+            return incomplete_input_error(instance, &filename, wrapped, &parser_message);
+        }
+        syntax_error(instance, &filename, wrapped, &parser_message)
+    };
+    let outcome = if mode == "single" {
+        crate::compile::compile_interactive_checked(
+            wrapped,
             &filename,
             crate::compile::Mode::PurePython,
             crate::compile::CheckTier::Shallow,
             optimization,
+            flags & PYCF_ALLOW_INCOMPLETE_INPUT != 0,
         )
     } else {
         crate::compile::compile(
-            &wrapped,
+            wrapped,
             &filename,
             crate::compile::Mode::PurePython,
             crate::compile::CheckTier::Shallow,
             optimization,
         )
+        .map(Some)
+    };
+    let unit = match outcome {
+        Ok(Some(unit)) => unit,
+        Ok(None) => return Err(incomplete_input_error(instance, &filename, wrapped, "")),
+        Err(error) => return Err(map_compile_error(error)),
+    };
+    // **`PyCF_DONT_IMPLY_DEDENT` + `PyCF_ALLOW_INCOMPLETE_INPUT`**（round 43）：`codeop` 的
+    // 常态组合。`single` 下无末尾换行的复合语句／空源码，以及 `eval` 的空源码，参照在
+    // 编译成功前仍视为不完整（见 `compile_checks::successfully_compiled_source_is_incomplete`）。
+    if flags & PYCF_DONT_IMPLY_DEDENT != 0
+        && flags & PYCF_ALLOW_INCOMPLETE_INPUT != 0
+        && compile_checks::successfully_compiled_source_is_incomplete(&source, &mode)
+    {
+        return Err(incomplete_input_error(instance, &filename, &source, ""));
     }
-    .map_err(|error| match error {
-        crate::compile::CompileError::Memory(message) => {
-            instance.raise_builtin_error("MemoryError", &message)
-        }
-        _ => syntax_error(instance, &filename, &wrapped, &compile_error_text(&error)),
-    })?;
     let template = crate::compile::instantiate(instance, &unit);
     Ok(code_with_filename(instance, &template, &filename))
 }

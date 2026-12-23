@@ -345,19 +345,32 @@ pub(crate) fn stack_bound(unit: &CompiledUnit) -> usize {
     let mut depth: i64 = 0;
     let mut max_depth: i64 = 0;
     let mut largest_oparg: i64 = 0;
-    let mut cursor = 0usize;
-    while cursor + 1 < unit.code.len() {
-        let opcode = u16::from(unit.code[cursor]);
-        let argument = unit.code[cursor + 1];
-        largest_oparg = largest_oparg.max(i64::from(argument));
-        if let Ok(effect) = opcode::stack_effect(opcode, Some(i64::from(argument)), None) {
+    // **round 47**：用仓库自己的 `Decoder` 折叠 `EXTENDED_ARG` 前缀（先前的逐码元手走只读
+    // 8 位参数 ⇒ `UNPACK_SEQUENCE 400` 被按 144 估 ⇒ co_stacksize 296 < 实际 400 ⇒ 运行时
+    // `StackOverflow`）。decoder 还顺带跳过 cache 槽，与执行路径同一口径。
+    let mut decoder = crate::decode::Decoder::new(&unit.code);
+    let mut decode_failed = false;
+    loop {
+        let instruction = match decoder.next_instruction() {
+            Ok(Some(instruction)) => instruction,
+            Ok(None) => break,
+            Err(_) => {
+                decode_failed = true;
+                break;
+            }
+        };
+        let opcode = u16::from(instruction.opcode);
+        let argument = i64::from(instruction.oparg);
+        largest_oparg = largest_oparg.max(argument);
+        if let Ok(effect) = opcode::stack_effect(opcode, Some(argument), None) {
             depth += i64::from(effect);
             max_depth = max_depth.max(depth);
             // 分支汇合处线性累加会偏负 ⇒ 夹到 0（保守，不追求精确）
             depth = depth.max(0);
         }
-        let width = 2 * (1 + opcode::inline_cache_entries(opcode) as usize);
-        cursor += width;
+    }
+    if decode_failed {
+        return 4096;
     }
     let margin = largest_oparg + 8;
     (max_depth + margin).clamp(4, 4096) as usize

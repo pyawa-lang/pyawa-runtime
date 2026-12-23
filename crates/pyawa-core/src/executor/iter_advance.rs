@@ -23,9 +23,13 @@ mod chain;
 pub(crate) use chain::*;
 mod next;
 pub(crate) use next::*;
+mod reversed;
+pub(crate) use reversed::*;
 pub use next::{next_value};
 mod combinatorics;
 pub(crate) use combinatorics::*;
 mod adapters;
 pub(crate) use adapters::*;
+mod enumerate;
+pub(crate) use enumerate::*;
 

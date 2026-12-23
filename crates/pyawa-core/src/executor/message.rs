@@ -6,7 +6,10 @@
 //! * 仍在原处的被引用项：（无） ✓；
 //! * `use` 块照抄原文件 ✓（`cargo fix` 随后删多余的 ✓），缺失项由自愈循环补 ✓。
 
-
+use crate::code::CodeObject;
+use crate::Header;
+use crate::Instance;
+use core::ptr::NonNull;
 
 pub(crate) fn message_too_many(
     name: &str,
@@ -85,4 +88,39 @@ pub(crate) fn message_positional_only(name: &str, arguments: &[String]) -> Strin
         "{name}() got some positional-only arguments passed as keyword arguments: '{}'",
         arguments.join(", ")
     )
+}
+
+
+/// 调用实参里**命中仅位置形参**的关键字名（按形参槽顺序、去重）；正常错误路径与
+/// `message_positional_only` 共用。
+pub(crate) fn positional_only_keyword_names(
+    instance: &Instance,
+    code: &CodeObject,
+    kwargs: &[(NonNull<Header>, NonNull<Header>)],
+    argcount: usize,
+    slot_index: Option<&std::collections::HashMap<&str, usize>>,
+    opcode: u8,
+) -> Vec<String> {
+    let mut slots: Vec<usize> = Vec::new();
+    for (name, _) in kwargs {
+        let Ok(text) = crate::executor::helpers::str_text(instance, *name, opcode) else {
+            continue;
+        };
+        let slot = match slot_index {
+            Some(index) => index.get(text.as_str()).copied(),
+            None => (0..argcount).find(|slot| code.varname(*slot) == Some(text.as_str())),
+        };
+        if let Some(slot) = slot {
+            if slot < code.posonlyargcount() {
+                slots.push(slot);
+            }
+        }
+    }
+    slots.sort_unstable();
+    slots.dedup();
+    slots
+        .iter()
+        .filter_map(|slot| code.varname(*slot))
+        .map(str::to_owned)
+        .collect()
 }

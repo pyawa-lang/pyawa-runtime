@@ -47,6 +47,46 @@ pub(crate) fn chr_native(
 }
 
 /// `bin`／`oct`／`hex` 的共同实现（`base` 是 2／8／16，前缀照参照实现）。
+/// `bin`/`oct`/`hex` 的整数参数：任意精度 int、int 子类，或 `__index__` 协议。
+fn radix_argument(
+    instance: &Instance,
+    value: NonNull<Header>,
+) -> Result<pyawa_core::bigint::BigInt, ExecError> {
+    if let Some(integer) = instance.int_of(value) {
+        return Ok(integer.to_bigint());
+    }
+    let ty = instance.type_of(value);
+    let method = match pyawa_core::executor::attribute::attribute_optional(
+        instance,
+        ty.cast::<Header>(),
+        "__index__",
+    ) {
+        Ok(Some(method)) => method,
+        Ok(None) => {
+            return Err(instance.raise_builtin_error(
+                "TypeError",
+                &format!(
+                    "'{}' object cannot be interpreted as an integer",
+                    type_name(instance, value)
+                ),
+            ))
+        }
+        Err(error) => return Err(error),
+    };
+    let outcome = pyawa_core::executor::call::call_value(instance, method, &[value], &[]);
+    instance.release(method);
+    let result = outcome?;
+    let integer = instance.int_of(result);
+    let kind = instance.type_name(instance.type_of(result));
+    instance.release(result);
+    match integer {
+        Some(integer) => Ok(integer.to_bigint()),
+        None => Err(instance.raise_builtin_error(
+            "TypeError",
+            &format!("__index__ returned non-int (type {kind})"),
+        )),
+    }
+}
 pub(crate) fn radix_native(
     instance: &Instance,
     name: &str,
@@ -54,24 +94,9 @@ pub(crate) fn radix_native(
     args: &[NonNull<Header>],
 ) -> Result<NonNull<Header>, ExecError> {
     need_args(instance, name, args, 1)?;
-    let value = args[0];
-    let integer = match instance.int_value(value) {
-        Some(integer) => integer,
-        None => {
-            let message = format!(
-                "'{}' object cannot be interpreted as an integer",
-                type_name(instance, value)
-            );
-            return Err(instance.raise_builtin_error("TypeError", &message));
-        }
-    };
-    let sign = if integer < 0 { "-" } else { "" };
-    let magnitude = integer.unsigned_abs();
-    let digits = match base {
-        2 => format!("{magnitude:b}"),
-        8 => format!("{magnitude:o}"),
-        _ => format!("{magnitude:x}"),
-    };
+    let integer = radix_argument(instance, args[0])?;
+    let sign = if integer.signum() < 0 { "-" } else { "" };
+    let digits = integer.abs().to_radix(base);
     let prefix = match base {
         2 => "0b",
         8 => "0o",
@@ -153,7 +178,6 @@ pub(crate) fn anext_native(
     instance.release(method);
     outcome
 }
-
 pub(crate) fn callable_native(
     instance: &Instance,
     _bound: Option<NonNull<Header>>,
@@ -218,7 +242,6 @@ pub(crate) fn isinstance_abc_fast(
     instance.isinstance_cache_put(key, matched);
     Ok(Some(matched))
 }
-
 pub(crate) fn isinstance_native(
     instance: &Instance,
     _bound: Option<NonNull<Header>>,
@@ -227,13 +250,25 @@ pub(crate) fn isinstance_native(
 ) -> Result<NonNull<Header>, ExecError> {
     need_args(instance, "isinstance", args, 2)?;
     let subject = args[0];
+    if let Some(Some(target)) = pyawa_core::proxy_target(instance, subject) {
+        if let Some(matched) = isinstance_abc_fast(instance, subject, args[1])? {
+            return Ok(instance.new_bool(matched));
+        }
+        if type_matches(instance, subject, args[1], "isinstance")? {
+            return Ok(instance.new_bool(true));
+        }
+        if let Some(matched) = isinstance_abc_fast(instance, target, args[1])? {
+            return Ok(instance.new_bool(matched));
+        }
+        let matches = type_matches(instance, target, args[1], "isinstance")?;
+        return Ok(instance.new_bool(matches));
+    }
     if let Some(matched) = isinstance_abc_fast(instance, subject, args[1])? {
         return Ok(instance.new_bool(matched));
     }
     let matches = type_matches(instance, subject, args[1], "isinstance")?;
     Ok(instance.new_bool(matches))
 }
-
 /// `issubclass(T, U)`：`bool` 是 `int` 的子类，反向不是。
 ///
 /// 实测：`issubclass(1, int)` ⇒ `issubclass() arg 1 must be a class`。
@@ -427,6 +462,11 @@ pub(crate) fn eval_native(
         pyawa_core::eval_code_public(instance, first, globals, locals)
     } else if let Some(source) = instance.text_of(first) {
         pyawa_core::eval_source_public(instance, source, globals, locals)
+    } else if let Some(bytes) = instance.bytes_value(first) {
+        match pyawa_core::decode_source_bytes(instance, bytes, "<string>") {
+            Ok(source) => pyawa_core::eval_source_public(instance, &source, globals, locals),
+            Err(error) => Err(error),
+        }
     } else {
         Err(instance.raise_builtin_error(
             "TypeError",
@@ -468,6 +508,11 @@ pub(crate) fn exec_native(
         pyawa_core::exec_code_public(instance, first, globals, locals)
     } else if let Some(source) = instance.text_of(first) {
         instance.exec_source(source, globals, locals)
+    } else if let Some(bytes) = instance.bytes_value(first) {
+        match pyawa_core::decode_source_bytes(instance, bytes, "<string>") {
+            Ok(source) => instance.exec_source(&source, globals, locals),
+            Err(error) => Err(error),
+        }
     } else {
         Err(instance.raise_builtin_error(
             "TypeError",
@@ -587,20 +632,31 @@ pub(crate) fn format_native(
             "format() missing required argument 'value' (pos 1)",
         ));
     };
-    let spec = args
-        .get(1)
-        .copied()
-        .or_else(|| {
-            kwargs.iter().find_map(|(key, value)| {
-                instance
-                    .text_of(*key)
-                    .filter(|text| *text == "format_spec")
-                    .map(|_| *value)
-            })
+    let spec_argument = args.get(1).copied().or_else(|| {
+        kwargs.iter().find_map(|(key, value)| {
+            instance
+                .text_of(*key)
+                .filter(|text| *text == "format_spec")
+                .map(|_| *value)
         })
-        .and_then(|value| instance.text_of(value))
-        .unwrap_or("")
-        .to_owned();
+    });
+    let spec = match spec_argument {
+        Some(value) => match instance.text_of(value) {
+            Some(text) => text.to_owned(),
+            None => {
+                let name = if value == instance.singletons().none() {
+                    "None".to_owned()
+                } else {
+                    instance.type_name(instance.type_of(value))
+                };
+                return Err(instance.raise_builtin_error(
+                    "TypeError",
+                    &format!("format() argument 2 must be str, not {name}"),
+                ));
+            }
+        },
+        None => String::new(),
+    };
     // **宿主对象**：统一协议入口（宿主 `getattr_fn` 优先；`attribute_optional_of` 会先命中
     // `object.__format__` 的默认实现而永远走不到宿主回退）。
     if instance.has_host_object_ops(value) {
@@ -739,4 +795,3 @@ pub(crate) fn iter_native(
     }
     instance.iter_object(args[0])
 }
-

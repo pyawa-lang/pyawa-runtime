@@ -266,6 +266,7 @@ pub(crate) fn build_file_io(instance: &Instance, namespace: NonNull<Header>) {
         if let Some(property) = readonly_property(instance, file_newlines_getter as NativeFn) {
             instance.set_type_attribute(class.cast::<pyawa_core::TypeObject>(), "newlines", property);
         }
+        install_file_name_property(instance, class.cast::<pyawa_core::TypeObject>());
         instance.dict_set(namespace, "FileIO", class);
     }
 }

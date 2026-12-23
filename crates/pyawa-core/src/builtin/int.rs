@@ -3,17 +3,18 @@
 //! **`int` 族** —— 从 `builtin_objects.rs` **原样搬来** ✓（纯移动 ✓、零逻辑改动 ✓）。
 //!
 //! * 派发表 `int_method_native` **不搬** ✓（族之间的粘合层 ✓）；
-//! * 仍在原处的被引用项：`bound_int`、`bytes_getattr`、`digit_limit_message`、`parse_decimal` ✓；
+//! * 仍在原处的被引用项：`bytes_getattr`、`digit_limit_message`、`parse_decimal` ✓；
 //! * `use` 块照抄原文件 ✓（`cargo fix` 随后删多余的 ✓），缺失项由自愈循环补 ✓。
 
 use crate::HotId;
-use crate::bigint::{BigInt, IntValue};
+use crate::bigint::IntValue;
 use crate::builtin_objects::{BuiltinFunctionObject, Decimal, IntObject, MethodObject, NativeFn};
 use crate::executor::{attribute_lookup, call_callable, Attribute, ExecError};
 use core::ptr::NonNull;
 use crate::header::Header;
 use crate::instance::Instance;
-use crate::builtin_objects::{bound_int, digit_limit_message, parse_decimal};
+use crate::builtin_objects::{decimal_digit, digit_limit_message, parse_decimal};
+use crate::builtin::int_input::{bytes_like_source, invalid_literal, parse_radix, str_text_source};
 
 
 /// **`__int__`／`__index__`** ✓（第 722 轮 ✓）：`int(x)` 对**非内建数**要落到这两个协议上 ✓
@@ -23,6 +24,30 @@ use crate::builtin_objects::{bound_int, digit_limit_message, parse_decimal};
 /// ⇒ `email.utils` 这一串压在下面 ✓）。
 ///
 /// 返回 `None` ＝ 两个协议都**没定义** ✓（调用方走后面既有的字符串／报错那条路 ✓）。
+/// 找到的 `__int__`／`__index__` 是否由用户（而非 int 的默认实现）定义。
+fn int_protocol_is_user_defined(instance: &Instance, object: NonNull<Header>, name: &str) -> bool {
+    let int_type = instance.hot_type(HotId::Int).expect("int 已登记");
+    match instance.type_lookup_owner(instance.type_of(object), name) {
+        Some((owner, _)) => owner != int_type,
+        None => true,
+    }
+}
+
+/// 发 CPython 3.14 的“协议返回严格 int 子类”弃用警告。
+fn warn_non_exact_int_result(
+    instance: &Instance,
+    name: &str,
+    result_type: NonNull<crate::TypeObject>,
+) {
+    let type_name = instance.type_name(result_type);
+    crate::executor::runtime::warn_deprecation(
+        instance,
+        &format!(
+            "{name} returned non-int (type {type_name}).  The ability to return an instance of a strict subclass of int is deprecated, and may be removed in a future version of Python."
+        ),
+    );
+}
+
 fn dunder_int_value(
     instance: &Instance,
     object: NonNull<Header>,
@@ -47,9 +72,16 @@ fn dunder_int_value(
             unsafe { instance.release_object(callable.as_ptr()) };
         }
         let result = result?;
+        let result_type = instance.type_of(result);
+        let exact_int = Some(result_type) == instance.hot_type(HotId::Int);
         let value = instance.int_of(result);
         // SAFETY: result 是本次调用返回的新引用 ✓。
         unsafe { instance.release_object(result.as_ptr()) };
+        // 参照 3.14：用户 `__int__`／`__index__` 返回严格 int 子类（含 bool）时弃用警告；
+        // int 子类继承的默认 `int.__int__` 返回自身不警告（`test_int_returns_int_subclass`）。
+        if value.is_some() && !exact_int && int_protocol_is_user_defined(instance, object, name) {
+            warn_non_exact_int_result(instance, name, result_type);
+        }
         return match value {
             Some(value) => Ok(Some(value)),
             None => Err(instance.raise_builtin_error(
@@ -73,13 +105,11 @@ pub(crate) fn int_bit_count_native(
     let Some(owner) = bound else {
         return Err(instance.raise_builtin_error("TypeError", "bit_count 缺少 self"));
     };
-    let Some(value) = instance.int_of(owner).and_then(|value| value.to_i64()) else {
-        return Err(instance.raise_builtin_error(
-            "TypeError",
-            "bit_count 只接线了 i64 范围内的整数",
-        ));
+    let Some(value) = instance.int_of(owner) else {
+        return Err(instance.raise_builtin_error("TypeError", "bit_count 缺少整数"));
     };
-    Ok(instance.new_int(value.unsigned_abs().count_ones() as i64))
+    let count = value.to_bigint().abs().count_ones();
+    Ok(instance.new_int(count as i64))
 }
 
 /// **`int.bit_length` 的类型级描述符**（第 406 轮 ✓）：`_pydecimal.py:5648` 的
@@ -139,6 +169,9 @@ pub unsafe fn int_getattr(
         "bit_length" => int_bit_length_native,
         // **第 352 轮补**：`int.bit_count` ✓（`Lib/` 与测试里常用 ✓）。
         "bit_count" => int_bit_count_native,
+        "is_integer" => int_is_integer_native,
+        "as_integer_ratio" => int_as_integer_ratio_native,
+        "__sizeof__" => int_sizeof_native,
         "conjugate" => int_conjugate_native,
         _ => return None,
     };
@@ -161,39 +194,91 @@ pub unsafe fn int_getattr(
     Some(bound.into_raw().cast::<Header>())
 }
 
-/// `int.to_bytes(length, byteorder, *, signed=False)` ✓（第 195 轮：`signed=True` **如实报未接线** ✗）。
+/// `int.to_bytes(length=1, byteorder='big', *, signed=False)` ✓：任意精度、二进制补码与关键字
+/// （round 51：先前只认 `i64`／只收位置参数 ⇒ 大整数 pickle 在 `encode_long` 处报
+/// "descriptor needs an int"／"to_bytes() missing byteorder"）。
 pub(crate) fn int_to_bytes_native(
     instance: &Instance,
     bound: Option<NonNull<Header>>,
     args: &[NonNull<Header>],
     kwargs: &[(NonNull<Header>, NonNull<Header>)],
 ) -> Result<NonNull<Header>, crate::ExecError> {
-    let value = bound_int(instance, bound)?;
-    let Some(length_object) = args.first() else {
-        return Err(instance.raise_builtin_error("TypeError", "to_bytes() missing length"));
+    let Some(owner) = bound else {
+        return Err(instance.raise_builtin_error("TypeError", "descriptor needs an int"));
     };
-    let Some(length) = instance.int_value(*length_object) else {
-        return Err(instance.raise_builtin_error("TypeError", "length must be an int"));
+    let Some(value) = instance.int_of(owner) else {
+        return Err(instance.raise_builtin_error("TypeError", "descriptor needs an int"));
     };
-    let Some(order_object) = args.get(1) else {
-        return Err(instance.raise_builtin_error("TypeError", "to_bytes() missing byteorder"));
-    };
-    let Some(order) = instance.text_of(*order_object) else {
-        return Err(instance.raise_builtin_error("TypeError", "byteorder must be a str"));
-    };
-    // **`signed=` 如实报未接线** ✗（随后补 ✓）—— 不静默按无符号算 ✗。
+    if args.len() > 2 {
+        return Err(instance.raise_builtin_error(
+            "TypeError",
+            &format!(
+                "to_bytes() takes at most 2 positional arguments ({} given)",
+                args.len()
+            ),
+        ));
+    }
+    let mut length_object = args.first().copied();
+    let mut order_object = args.get(1).copied();
+    let mut signed = false;
     for (key, value_object) in kwargs {
-        if instance.text_of(*key).as_deref() == Some("signed") {
-            let truthy = !matches!(instance.int_value(*value_object), Some(0))
-                && instance.type_of(*value_object) != instance.singletons().none_type();
-            if truthy {
-                return Err(crate::ExecError::Unsupported {
-                    opcode: 0,
-                    what: "int.to_bytes(signed=True)：二进制补码形态随后补",
-                });
+        match instance.text_of(*key) {
+            Some("length") => {
+                if length_object.is_some() {
+                    return Err(instance.raise_builtin_error(
+                        "TypeError",
+                        "argument for to_bytes() given by name ('length') and position (1)",
+                    ));
+                }
+                length_object = Some(*value_object);
+            }
+            Some("byteorder") => {
+                if order_object.is_some() {
+                    return Err(instance.raise_builtin_error(
+                        "TypeError",
+                        "argument for to_bytes() given by name ('byteorder') and position (2)",
+                    ));
+                }
+                order_object = Some(*value_object);
+            }
+            Some("signed") => {
+                signed = !matches!(instance.int_value(*value_object), Some(0))
+                    && instance.type_of(*value_object) != instance.singletons().none_type();
+            }
+            Some(other) => {
+                return Err(instance.raise_builtin_error(
+                    "TypeError",
+                    &format!("to_bytes() got an unexpected keyword argument '{other}'"),
+                ))
+            }
+            None => {
+                return Err(instance.raise_builtin_error(
+                    "TypeError",
+                    "to_bytes() keywords must be strings",
+                ))
             }
         }
     }
+    let length = match length_object {
+        Some(object) => instance.int_value(object).ok_or_else(|| {
+            let name = instance.type_name(instance.type_of(object));
+            instance.raise_builtin_error(
+                "TypeError",
+                &format!("'{name}' object cannot be interpreted as an integer"),
+            )
+        })?,
+        None => 1,
+    };
+    let order = match order_object {
+        Some(object) => instance.text_of(object).ok_or_else(|| {
+            let name = instance.type_name(instance.type_of(object));
+            instance.raise_builtin_error(
+                "TypeError",
+                &format!("to_bytes() argument 'byteorder' must be str, not {name}"),
+            )
+        })?,
+        None => "big",
+    };
     let big_endian = match order {
         "big" => true,
         "little" => false,
@@ -204,43 +289,68 @@ pub(crate) fn int_to_bytes_native(
             ))
         }
     };
-    if length < 0 || value < 0 {
+    if length < 0 {
+        return Err(instance.raise_builtin_error("ValueError", "length argument must be non-negative"));
+    }
+    let big = value.to_bigint();
+    if !signed && big.signum() < 0 {
         return Err(instance.raise_builtin_error(
             "OverflowError",
             "can't convert negative int to unsigned",
         ));
     }
-    let mut bytes = vec![0u8; length as usize];
-    let mut remaining = value as u64;
-    for index in 0..length as usize {
-        let byte = (remaining & 0xFF) as u8;
-        let position = if big_endian { length as usize - 1 - index } else { index };
-        bytes[position] = byte;
-        remaining >>= 8;
+    let length_bits = (length as u64).saturating_mul(8);
+    let write_bytes = |number: &crate::bigint::BigInt| -> Vec<u8> {
+        let mut bytes = vec![0u8; length as usize];
+        for index in 0..length as usize {
+            let position = if big_endian { length as usize - 1 - index } else { index };
+            bytes[position] = (number.top_bits_u64((index as u64) * 8) & 0xFF) as u8;
+        }
+        bytes
+    };
+    if signed && big.signum() < 0 {
+        if length == 0 {
+            return Err(instance.raise_builtin_error("OverflowError", "int too big to convert"));
+        }
+        let modulus = crate::bigint::BigInt::from_u64(1)
+            .shl(length_bits)
+            .ok_or_else(|| instance.raise_builtin_error("OverflowError", "int too big to convert"))?;
+        let encoded = modulus.add(&big);
+        if encoded.signum() < 0 || encoded.bit_length() != length_bits {
+            return Err(instance.raise_builtin_error("OverflowError", "int too big to convert"));
+        }
+        return Ok(instance.new_bytes(&write_bytes(&encoded)));
     }
-    if remaining != 0 {
-        return Err(instance.raise_builtin_error(
-            "OverflowError",
-            "int too big to convert",
-        ));
+    let fits = if signed {
+        big.bit_length() < length_bits || (length == 0 && big.is_zero())
+    } else {
+        big.bit_length() <= length_bits
+    };
+    if !fits {
+        return Err(instance.raise_builtin_error("OverflowError", "int too big to convert"));
     }
-    Ok(instance.new_bytes(&bytes))
+    Ok(instance.new_bytes(&write_bytes(&big)))
 }
 
-/// `int.from_bytes(bytes, byteorder, *, signed=False)` ✓（第 722 轮 ✓）：`Lib/ipaddress.py`
-/// **导入期**就调它 ✓（IPv6 是 128 位 ⇒ 必须走**任意精度**的 `BigInt` ✓，不能只认 `i64` ✗）。
-///
-/// 这是**类型级**用法（`int.from_bytes` ⇒ 没有接收者 ✓），注册走 `set_type_attribute` ✓
-/// —— 与 `str.maketrans` 同一条路 ✓（见 `instance.rs` 那张类型属性表 ✓）。
-/// `int.__index__()`／`int.__int__()`（round 91）：`int` 返回自身 ✓（`bool` 返回 **int** ✓）。
+/// `int.__index__()`／`int.__int__()`（round 91）：`int` 返回自身（`bool` 返回 int）。
+/// `int.from_bytes` 的实现在 `int_from_bytes.rs`（round 54）。
 pub(crate) fn int_index_native(
     instance: &Instance,
     bound: Option<NonNull<Header>>,
-    _args: &[NonNull<Header>],
+    args: &[NonNull<Header>],
     _kwargs: &[(NonNull<Header>, NonNull<Header>)],
 ) -> Result<NonNull<Header>, crate::ExecError> {
-    let Some(value) = bound else {
-        return Err(instance.raise_builtin_error("TypeError", "__index__() 缺少 self"));
+    let value = match bound {
+        Some(value) => value,
+        None => match args.first() {
+            Some(value) => *value,
+            None => {
+                return Err(instance.raise_builtin_error(
+                    "TypeError",
+                    "descriptor '__index__' of 'int' object needs an argument",
+                ))
+            }
+        },
     };
     if instance.type_of(value) == instance.singletons().bool_type() {
         let raw = i64::from(unsafe { &*value.as_ptr().cast::<crate::builtin_objects::BoolObject>() }.value);
@@ -266,19 +376,6 @@ pub(crate) fn int_conjugate_native(
     Ok(instance.retain(this))
 }
 
-/// `bool.from_bytes(bytes, byteorder)` ✓（round 47）：算 `int.from_bytes` 再取真值、回**单例** ✓。
-pub(crate) fn bool_from_bytes_native(
-    instance: &Instance,
-    bound: Option<NonNull<Header>>,
-    args: &[NonNull<Header>],
-    kwargs: &[(NonNull<Header>, NonNull<Header>)],
-) -> Result<NonNull<Header>, crate::ExecError> {
-    let value = int_from_bytes_native(instance, bound, args, kwargs)?;
-    let truth = instance.int_of(value).map(|number| !number.is_zero()).unwrap_or(false);
-    unsafe { instance.release_object(value.as_ptr()) };
-    Ok(instance.retain(instance.singletons().boolean(truth)))
-}
-
 /// **`int.__new__`** 的显式入口 ✓（round 48）：参照的 `int.__new__` 是 **int 自己的 `tp_new`** ✓，
 /// 所以 `int.__new__(bool, 0)` ⇒ `TypeError: int.__new__(bool) is not safe, use bool.__new__()` ✓。
 /// 本层先前**没有**在 `int` 类型上登记 `__new__` ⇒ 属性通道落到元类型的默认实现 ✗
@@ -297,124 +394,6 @@ pub(crate) fn int_dunder_new_native(
     };
     // SAFETY: class 由注册表或调用方保证存活。
     unsafe { int_new(class, rest, instance) }
-}
-
-pub(crate) fn int_from_bytes_native(
-    instance: &Instance,
-    _bound: Option<NonNull<Header>>,
-    args: &[NonNull<Header>],
-    kwargs: &[(NonNull<Header>, NonNull<Header>)],
-) -> Result<NonNull<Header>, crate::ExecError> {
-    let Some(source) = args.first() else {
-        return Err(instance.raise_builtin_error(
-            "TypeError",
-            "from_bytes() missing required argument 'bytes' (pos 1)",
-        ));
-    };
-    let bytes: Vec<u8> = if let Some(bytes) = instance.bytes_value(*source) {
-        bytes.to_vec()
-    } else {
-        // **任意可迭代的整数**也收 ✓（`Lib/ipaddress.py:1204` 的
-        // `int.from_bytes(map(cls._parse_octet, octets), 'big')` 正是它 ✗ —— 先前的
-        // "只认 bytes-like" 把 `ipaddress` ⇒ `urllib.parse` ⇒ `email.utils` 一串压在下面 ✓）。
-        // 走 `map`／`filter` 那条**同一处**（`iter_object` ＋ `advance_iterator` ✓）。
-        let inner = instance.iter_object(*source)?;
-        let mut elements: Vec<NonNull<Header>> = Vec::new();
-        while let Some(value) = instance.advance_iterator(inner)? {
-            elements.push(value);
-        }
-        // SAFETY: inner 由本函数持有 ⇒ 交还实例 ✓。
-        unsafe { instance.release_object(inner.as_ptr()) };
-        let mut collected = Vec::with_capacity(elements.len());
-        for element in elements {
-            let item = instance.int_of(element).and_then(|value| value.to_i64());
-            let kind = item.is_none().then(|| instance.type_name(instance.type_of(element)));
-            // SAFETY: element 由本函数持有 ⇒ 用完交还实例 ✓。
-            unsafe { instance.release_object(element.as_ptr()) };
-            let Some(item) = item else {
-                let name = kind.unwrap_or_else(|| "object".to_owned());
-                return Err(instance.raise_builtin_error(
-                    "TypeError",
-                    &format!("'{name}' object cannot be interpreted as an integer"),
-                ));
-            };
-            if !(0..=255).contains(&item) {
-                return Err(instance.raise_builtin_error(
-                    "ValueError",
-                    "bytes must be in range(0, 256)",
-                ));
-            }
-            collected.push(item as u8);
-        }
-        collected
-    };
-    // **`byteorder` 自 3.11 起缺省 `'big'`**（`P3-42`；本机 3.14.4 实测
-    // `int.from_bytes(b"\x01\x00")` ⇒ 256）——先前要求必给 ⇒ 官方 `test_base64`／`test_secrets`
-    // 等 2 个测试直接 `TypeError: from_bytes() missing required argument`。位置实参与关键字都收。
-    let order_argument = args.get(1).copied().or_else(|| {
-        kwargs
-            .iter()
-            .find(|(key, _)| instance.text_of(*key).as_deref() == Some("byteorder"))
-            .map(|(_, value)| *value)
-    });
-    let big_endian = match order_argument {
-        None => true,
-        Some(value) => {
-            let Some(order) = instance.text_of(value) else {
-                return Err(instance.raise_builtin_error(
-                    "TypeError",
-                    "from_bytes() argument 'byteorder' must be str, not non-str",
-                ));
-            };
-            match order {
-                "big" => true,
-                "little" => false,
-                _ => {
-                    return Err(instance.raise_builtin_error(
-                        "ValueError",
-                        "byteorder must be either 'little' or 'big'",
-                    ))
-                }
-            }
-        }
-    };
-    // `signed=`（默认 `False` ✓）：照 `to_bytes` 那条同一口径判真值 ✓。
-    let mut signed = false;
-    for (key, value_object) in kwargs {
-        if instance.text_of(*key).as_deref() == Some("signed") {
-            signed = instance.int_value(*value_object) != Some(0)
-                && instance.type_of(*value_object) != instance.singletons().none_type();
-        }
-    }
-    if bytes.is_empty() {
-        return Ok(instance.new_int(0));
-    }
-    // **按字节累加**（`value = value << 8 | byte` ✓）—— 与参照同序：**大端**从头、**小端**从尾 ✓。
-    let mut octets = bytes.clone();
-    if !big_endian {
-        octets.reverse();
-    }
-    let mut value = BigInt::zero();
-    for byte in octets {
-        let shifted = value.shl(8).ok_or_else(|| {
-            instance.raise_builtin_error("OverflowError", "int.from_bytes: 字节串过长（移位溢出）")
-        })?;
-        value = shifted.bit_or(&BigInt::from_u64(byte as u64));
-    }
-    // `signed=True` ⇒ **二进制补码**：最高位为 1 时减掉 `2 ** (8 * 长度)` ✓。
-    let top_bit = if big_endian { bytes[0] & 0x80 != 0 } else { bytes[bytes.len() - 1] & 0x80 != 0 };
-    if signed && top_bit {
-        let modulus = BigInt::from_u64(1)
-            .shl((bytes.len() as u64) * 8)
-            .ok_or_else(|| {
-                instance.raise_builtin_error(
-                    "OverflowError",
-                    "int.from_bytes: 字节串过长（移位溢出）",
-                )
-            })?;
-        value = value.sub(&modulus);
-    }
-    Ok(instance.new_int_value(IntValue::from_big(value)))
 }
 
 /// `int.bit_length()` ✓（顺手 ✓）。
@@ -442,6 +421,118 @@ pub(crate) fn int_bit_length_native(
     Ok(instance.new_int(bits as i64))
 }
 
+
+/// `int.__sizeof__`：按本实现自报的 32 位 digit 计（36 + 4×ndigits，小整数保持 40 字节）。
+pub(crate) fn int_sizeof_native(
+    instance: &Instance,
+    bound: Option<NonNull<Header>>,
+    args: &[NonNull<Header>],
+    _kwargs: &[(NonNull<Header>, NonNull<Header>)],
+) -> Result<NonNull<Header>, crate::ExecError> {
+    let Some(owner) = bound.or_else(|| args.first().copied()) else {
+        return Err(instance.raise_builtin_error(
+            "TypeError",
+            "descriptor '__sizeof__' of 'int' object needs an argument",
+        ));
+    };
+    let Some(value) = instance.int_of(owner) else {
+        return Err(instance.raise_builtin_error(
+            "TypeError",
+            "descriptor '__sizeof__' for 'int' objects doesn't apply to a foreign object",
+        ));
+    };
+    let bits = value.to_bigint().bit_length() as i64;
+    let digits = ((bits + 31) / 32).max(1);
+    Ok(instance.new_int(36 + 4 * digits))
+}
+
+/// `int.is_integer()`：恒为 `True`。
+pub(crate) fn int_is_integer_native(
+    instance: &Instance,
+    bound: Option<NonNull<Header>>,
+    args: &[NonNull<Header>],
+    _kwargs: &[(NonNull<Header>, NonNull<Header>)],
+) -> Result<NonNull<Header>, crate::ExecError> {
+    let Some(owner) = bound.or_else(|| args.first().copied()) else {
+        return Err(instance.raise_builtin_error(
+            "TypeError",
+            "descriptor 'is_integer' of 'int' object needs an argument",
+        ));
+    };
+    if instance.int_of(owner).is_none() {
+        return Err(instance.raise_builtin_error(
+            "TypeError",
+            "descriptor 'is_integer' for 'int' objects doesn't apply to a foreign object",
+        ));
+    }
+    Ok(instance.new_bool(true))
+}
+
+/// `int.as_integer_ratio()`：`(self, 1)`，两个元素都是基类 int。
+pub(crate) fn int_as_integer_ratio_native(
+    instance: &Instance,
+    bound: Option<NonNull<Header>>,
+    args: &[NonNull<Header>],
+    _kwargs: &[(NonNull<Header>, NonNull<Header>)],
+) -> Result<NonNull<Header>, crate::ExecError> {
+    let Some(owner) = bound.or_else(|| args.first().copied()) else {
+        return Err(instance.raise_builtin_error(
+            "TypeError",
+            "descriptor 'as_integer_ratio' of 'int' object needs an argument",
+        ));
+    };
+    let Some(value) = instance.int_of(owner) else {
+        return Err(instance.raise_builtin_error(
+            "TypeError",
+            "descriptor 'as_integer_ratio' for 'int' objects doesn't apply to a foreign object",
+        ));
+    };
+    let numerator = instance.new_int_value(value);
+    let denominator = instance.new_int(1);
+    Ok(instance.new_tuple(vec![numerator, denominator]))
+}
+
+/// base 参数：整数本体，或实现 `__index__` 的对象（返回必须是 int）。
+fn base_index_value(
+    instance: &Instance,
+    object: NonNull<Header>,
+) -> Result<Option<IntValue>, crate::ExecError> {
+    if let Some(value) = instance.int_of(object) {
+        return Ok(Some(value));
+    }
+    let Some(method) =
+        crate::executor::attribute::attribute_optional(instance, object, "__index__")?
+    else {
+        return Ok(None);
+    };
+    let outcome = crate::executor::call::call_value(instance, method, &[], &[]);
+    // SAFETY: method 是本函数持有的新引用。
+    unsafe { instance.release_object(method.as_ptr()) };
+    let result = outcome?;
+    let result_type = instance.type_of(result);
+    let exact_int = Some(result_type) == instance.hot_type(HotId::Int);
+    let value = instance.int_of(result);
+    let type_name = if value.is_none() {
+        Some(instance.type_name(result_type))
+    } else {
+        None
+    };
+    // SAFETY: result 是本函数持有的新引用。
+    unsafe { instance.release_object(result.as_ptr()) };
+    if let Some(value) = value {
+        if !exact_int {
+            warn_non_exact_int_result(instance, "__index__", result_type);
+        }
+        return Ok(Some(value));
+    }
+    Err(instance.raise_builtin_error(
+        "TypeError",
+        &format!(
+            "__index__ returned non-int (type {})",
+            type_name.unwrap_or_default()
+        ),
+    ))
+}
 
 /// 造一个整数实例，**类型用调用方给的类** ✓（第 610 轮 ✓）：`class N(int)` 的 `N(3)` 必须造出
 /// **`N` 的实例** ✓ —— 先前一律造 `int` ✗ ⇒ `type(N(3)) is N` 为假 ✓、属性写到"没有字典的 `int`"上 ✗
@@ -479,15 +570,20 @@ pub unsafe fn int_new(
     //   `int('a')` ⇒ `ValueError: invalid literal for int() with base 10: 'a'`
     //   `int([])`  ⇒ `TypeError: int() argument must be a string, a bytes-like object or a real number, not 'list'`
     // 另实测：`' 12 '`／`'+12'`／`'-12'`／`'1_2'` 都接受；`'0x10'`（base 10）与 `'12.5'` 报 `ValueError`。
-    // **未接线**：`base` 参数形态、非 ASCII 数字（`int('１２')` 参照**接受** ⇒ 我们不假装报 `ValueError`
-    // ✗，而是如实报未实现）。
+    // 第 56 轮已接线：`base` 参数、str／bytes 子类、memoryview／array（单参）、Unicode 空白与
+    // Unicode 十进制数字、单参下划线校验，报错用原对象 repr；int 子类走 `__int__`。
     // 任意精度本身**已落地**（`P1-11` 第一刀之后：不再有"超出 i64"这一说）。
     match args {
         [] => Ok(make_int(class, instance, IntValue::Small(0))),
         [only] => {
-            if let Some(value) = instance.int_of(*only) {
-                // `int(5)` ⇒ 5；`int(True)` ⇒ 1（`bool` 的载荷就是整数）；大整数原样再交回
-                return Ok(make_int(class, instance, value));
+            // 精确 int／bool 快路；int 子类交给 __int__（`int(MyInt(7))` 的覆写要生效）。
+            let ty = instance.type_of(*only);
+            let int_type = instance.hot_type(HotId::Int).expect("int 已登记");
+            let bool_type = instance.hot_type(HotId::Bool).expect("bool 已登记");
+            if ty == int_type || ty == bool_type {
+                if let Some(value) = instance.int_of(*only) {
+                    return Ok(make_int(class, instance, value));
+                }
             }
             if let Some(number) = instance.float_value(*only) {
                 // `int(浮点)`：**向零截断**；`inf`／`nan` 各按参照实测的消息报错
@@ -509,42 +605,39 @@ pub unsafe fn int_new(
                     IntValue::from_big(crate::bigint::BigInt::from_f64_truncated(number)),
                 ));
             }
-            // **`__int__`／`__index__`** ✓（第 722 轮 ✓）：`int(IPv4Address)` 这类外部对象走它 ✓
-            // —— 放在**内建数之后、字符串之前** ✓（`int('5')` 那条路不受影响 ✓）。
+            // `__int__`／`__index__`（含 int 子类的 `__int__` 覆写）。
             if let Some(value) = dunder_int_value(instance, *only)? {
                 return Ok(make_int(class, instance, value));
             }
-            // **`bytes`／`bytearray` 的十进制形态**（round 104）：参照里 `int(b'123')` 合法 ✓
-            //（官方 `test_xml_dom_minicompat` 的 pickle 读 `int(b'4')` ✓）；先前只认 `str` ✗ ⇒
-            // `TypeError: int() argument must be a string, a bytes-like object or a real number,
-            // not 'bytes'` ✗（消息自相矛盾 ✓）。
-            let text_storage: String = if let Some(text) = instance.text_value(*only) {
-                text.to_owned()
-            } else if let Some(raw) = instance.bytes_like_value(*only) {
-                match String::from_utf8(raw) {
-                    Ok(text) => text,
-                    Err(_) => {
+            // 字符串（含 str 子类）、bytes/bytearray 子类、memoryview、array（单参）。
+            let (text_storage, allow_unicode) = if let Some(text) = str_text_source(instance, *only) {
+                (text, true)
+            } else {
+                match bytes_like_source(instance, *only)? {
+                    Some(raw) => {
+                        if !raw.is_ascii() {
+                            return Err(invalid_literal(instance, *only, 10)?);
+                        }
+                        (String::from_utf8(raw).expect("ASCII"), false)
+                    }
+                    None => {
+                        let name = instance.type_name(instance.type_of(*only));
                         return Err(instance.raise_builtin_error(
-                            "ValueError",
-                            "invalid literal for int() with base 10",
+                            "TypeError",
+                            &format!(
+                                "int() argument must be a string, a bytes-like object or a real number, not '{name}'"
+                            ),
                         ));
                     }
                 }
-            } else {
-                let name = instance.type_name(instance.type_of(*only));
-                return Err(instance.raise_builtin_error(
-                    "TypeError",
-                    &format!(
-                        "int() argument must be a string, a bytes-like object or a real number, not '{name}'"
-                    ),
-                ));
             };
-            let text: &str = &text_storage;
-            // **`TS-45` ①**：`str` → `int` 的位数上限（参照实测：**前导零也计入**，
-            // 符号与下划线不计；`0` ＝ 不限）。消息带实际位数，照实测原文拼。
+            // **`TS-45` ①**：`str` → `int` 的位数上限；Unicode 十进制数字也计入。
             let limit = instance.int_max_str_digits();
             if limit != 0 {
-                let digits = text.chars().filter(|character| character.is_ascii_digit()).count();
+                let digits = text_storage
+                    .chars()
+                    .filter(|character| decimal_digit(*character, allow_unicode).is_some())
+                    .count();
                 if digits > limit as usize {
                     return Err(instance.raise_builtin_error(
                         "ValueError",
@@ -555,18 +648,11 @@ pub unsafe fn int_new(
                     ));
                 }
             }
-            match parse_decimal(text) {
+            match parse_decimal(&text_storage, allow_unicode) {
                 Decimal::Value(value) => {
                     Ok(make_int(class, instance, IntValue::from_big(value)))
                 }
-                Decimal::NotALiteral => Err(instance.raise_builtin_error(
-                    "ValueError",
-                    &format!("invalid literal for int() with base 10: '{text}'"),
-                )),
-                Decimal::NotWired => Err(crate::ExecError::Unsupported {
-                    opcode: 0,
-                    what: "int_new：非 ASCII 数字／超出 i64 的写法还没接线（TS-45 的任意精度是 P1-11）",
-                }),
+                Decimal::NotALiteral => Err(invalid_literal(instance, *only, 10)?),
             }
         }
         // **`int(x, base)`**（第 601 轮接线 ✓；`re/_compiler.py:402` 的 `int(二进制串, 2)` 要它 ✓）。
@@ -575,11 +661,17 @@ pub unsafe fn int_new(
         //（`0x`／`0o`／`0b` ✓；`"0"` ✓；前导零的十进制如 `"010"` 参照**报错** ✓）；
         // `base` 为 2／8／16 时**允许**对应前缀 ✓（`int("0x10", 16)` ⇒ 16 ✓）；下划线只允许"数字之间" ✓。
         [text_arg, base_arg] => {
-            let Some(base) = instance.int_of(*base_arg).and_then(|value| value.to_i64()) else {
+            let Some(value) = base_index_value(instance, *base_arg)? else {
                 let name = instance.type_name(instance.type_of(*base_arg));
                 return Err(instance.raise_builtin_error(
                     "TypeError",
                     &format!("'{name}' object cannot be interpreted as an integer"),
+                ));
+            };
+            let Some(base) = value.to_i64() else {
+                return Err(instance.raise_builtin_error(
+                    "ValueError",
+                    "int() base must be >= 2 and <= 36, or 0",
                 ));
             };
             if base != 0 && !(2..=36).contains(&base) {
@@ -588,33 +680,34 @@ pub unsafe fn int_new(
                     "int() base must be >= 2 and <= 36, or 0",
                 ));
             }
-            // **`bytes`／`bytearray` 也收** ✓（第 690 轮 ✗ 修）：参照里 `int(b'10', 2)` 合法 ✓
-            //（`textwrap`／`re` 一族都靠它 ✓）⇒ 先前只认 `str` ✗ ⇒ 报
-            // `TypeError: int() can't convert non-string with explicit base` ✗。字节串按 **ASCII** 解 ✓。
-            let text = if let Some(text) = instance.text_value(*text_arg) {
-                text
-            } else if let Some(bytes) = instance.bytes_value(*text_arg) {
-                match String::from_utf8(bytes.to_vec()) {
-                    Ok(text) => text,
-                    Err(_) => {
-                        return Err(instance.raise_builtin_error(
-                            "ValueError",
-                            &format!("invalid literal for int() with base {base}"),
-                        ));
-                    }
+            let (text, allow_unicode) = if let Some(text) = str_text_source(instance, *text_arg) {
+                (text, true)
+            } else if let Some(raw) = instance.bytes_like_value(*text_arg) {
+                if !raw.is_ascii() {
+                    return Err(invalid_literal(instance, *text_arg, base)?);
                 }
+                (String::from_utf8(raw).expect("ASCII"), false)
             } else {
                 return Err(instance.raise_builtin_error(
                     "TypeError",
                     "int() can't convert non-string with explicit base",
                 ));
             };
-            match parse_radix(&text, base) {
-                Some(value) => Ok(make_int(class, instance, IntValue::from_big(value))),
-                None => Err(instance.raise_builtin_error(
-                    "ValueError",
-                    &format!("invalid literal for int() with base {base}: '{text}'"),
-                )),
+            match parse_radix(&text, base, allow_unicode) {
+                Some((value, radix, digits)) => {
+                    let limit = instance.int_max_str_digits();
+                    if limit != 0 && !radix.is_power_of_two() && digits > limit as usize {
+                        return Err(instance.raise_builtin_error(
+                            "ValueError",
+                            &format!(
+                                "Exceeds the limit ({limit} digits) for integer string conversion: \
+                                 value has {digits} digits; use sys.set_int_max_str_digits() to increase the limit"
+                            ),
+                        ));
+                    }
+                    Ok(make_int(class, instance, IntValue::from_big(value)))
+                }
+                None => Err(invalid_literal(instance, *text_arg, base)?),
             }
         }
         _ => Err(crate::ExecError::Unsupported {
@@ -625,54 +718,6 @@ pub unsafe fn int_new(
 }
 
 
-/// `int(text, base)` 的解析 ✓（第 601 轮）：空白／正负号／前缀／下划线都按参照实测处理 ✓。
-fn parse_radix(text: &str, base: i64) -> Option<crate::bigint::BigInt> {
-    let trimmed = text.trim_matches(|character: char| character.is_ascii_whitespace());
-    let (negative, rest) = match trimmed.strip_prefix('-') {
-        Some(rest) => (true, rest),
-        None => (false, trimmed.strip_prefix('+').unwrap_or(trimmed)),
-    };
-    let lowered = rest.to_ascii_lowercase();
-    let (digits, radix) = if base == 0 {
-        if let Some(rest) = lowered.strip_prefix("0x") {
-            (rest.to_owned(), 16)
-        } else if let Some(rest) = lowered.strip_prefix("0o") {
-            (rest.to_owned(), 8)
-        } else if let Some(rest) = lowered.strip_prefix("0b") {
-            (rest.to_owned(), 2)
-        } else if lowered == "0" {
-            (lowered, 10)
-        } else {
-            // 参照：`base == 0` 时**只认前缀写法** ✓ ⇒ 前导零的十进制（`"010"`）**报错** ✓
-            return None;
-        }
-    } else {
-        let prefix = match base {
-            2 => Some("0b"),
-            8 => Some("0o"),
-            16 => Some("0x"),
-            _ => None,
-        };
-        match prefix.and_then(|prefix| lowered.strip_prefix(prefix)) {
-            Some(stripped) => (stripped.to_owned(), base),
-            None => (lowered, base),
-        }
-    };
-    if digits.is_empty()
-        || digits.starts_with('_')
-        || digits.ends_with('_')
-        || digits.contains("__")
-    {
-        return None;
-    }
-    let digits: String = digits.chars().filter(|character| *character != '_').collect();
-    if digits.is_empty() {
-        return None;
-    }
-    let value = crate::bigint::BigInt::from_str_radix(&digits, radix as u32)?;
-    Some(if negative { value.neg() } else { value })
-}
-
 /// `int` 的 `repr`：十进制（大整数走 `BigInt::to_decimal`）。
 ///
 /// **`TS-45` ①的输出方向**：位数超过 `sys.get_int_max_str_digits()`（`0` ＝ 不限）⇒
@@ -680,8 +725,24 @@ fn parse_radix(text: &str, base: i64) -> Option<crate::bigint::BigInt> {
 pub unsafe fn int_repr(ptr: *mut Header, instance: &Instance) -> Result<String, ExecError> {
     // SAFETY: 调用方保证 ptr 指向本类型的存活对象。
     let object = unsafe { &*ptr.cast::<IntObject>() };
-    let text = object.value.to_decimal();
+    let value = object.value.to_bigint();
     let limit = instance.int_max_str_digits();
+    if limit != 0 {
+        // 先用位长的保守下界拒绝，避免为必然超限的大整数做完整十进制转换。
+        let bits = value.bit_length() as u128;
+        let lower = if bits == 0 {
+            1
+        } else {
+            (bits - 1) * 30102 / 100000 + 1
+        };
+        if lower > limit as u128 {
+            return Err(instance.raise_builtin_error(
+                "ValueError",
+                &digit_limit_message(limit),
+            ));
+        }
+    }
+    let text = value.to_decimal();
     if limit != 0 && text.trim_start_matches('-').len() > limit as usize {
         return Err(instance.raise_builtin_error(
             "ValueError",

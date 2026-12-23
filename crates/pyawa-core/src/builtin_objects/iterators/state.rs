@@ -244,6 +244,13 @@ pub enum ItStateKind {
         /// 当前内层迭代器（**本对象持有一份引用**；`None` ⇒ 还没开始或刚用完）。
         current: Option<NonNull<Header>>,
     },
+    /// 内建 `enumerate(iterable, start=0)`（惰性）：内层迭代器 ＋ 当前 Python int 下标。
+    Enumerate {
+        /// 内层迭代器（**本对象持有一份引用**）。
+        inner: NonNull<Header>,
+        /// 下一个要交出的下标（**本对象持有一份引用**）。
+        index: NonNull<Header>,
+    },
 }
 
 py_object! {
@@ -287,6 +294,10 @@ pub(crate) unsafe fn it_state_traverse(ptr: *mut Header, visit: &mut dyn FnMut(*
             if let Some(inner) = current {
                 visit(inner.as_ptr());
             }
+        }
+        ItStateKind::Enumerate { inner, index } => {
+            visit(inner.as_ptr());
+            visit(index.as_ptr());
         }
         ItStateKind::FilterLike {
             inner, predicate, ..
@@ -386,6 +397,12 @@ pub(crate) unsafe fn it_state_clear(ptr: *mut Header, instance: &Instance) {
                 // SAFETY: 同上。
                 unsafe { instance.release_object(inner.as_ptr()) };
             }
+        }
+        ItStateKind::Enumerate { inner, index } => {
+            // SAFETY: 两份引用都由本对象持有。
+            unsafe { instance.release_object(inner.as_ptr()) };
+            // SAFETY: 同上。
+            unsafe { instance.release_object(index.as_ptr()) };
         }
         ItStateKind::FilterLike {
             inner, predicate, ..

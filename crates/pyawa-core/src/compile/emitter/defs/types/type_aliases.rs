@@ -367,7 +367,8 @@ impl Emitter {
             &base_freevars,
             &annotate_freevars,
         )?;
-        for referenced in probe.names.clone().into_iter().chain(probe.demanded.clone()) {
+        let probe_globals = global_load_names(&probe);
+        for referenced in probe_globals.clone().into_iter().chain(probe.demanded.clone()) {
             if self.local_or_cell_or_free(&referenced) {
                 return Err(CompileError::Unsupported(format!(
                     "PEP 695 泛型类体引用外层局部 `{referenced}`（外壳闭包）尚未接线"
@@ -379,7 +380,7 @@ impl Emitter {
             if referenced.iter().any(|name| name == param) {
                 continue;
             }
-            if probe.names.iter().any(|name| name == param)
+            if probe_globals.iter().any(|name| name == param)
                 || probe.demanded.iter().any(|name| name == param)
                 // **方法体**里引用类型参数（`class C[T]: def m(self): return T` ✓）：那句 `LOAD_GLOBAL T`
                 // 落在**方法单元自己的** `co_names` 里 ✗（不在类体的 `co_names` 里 ✗）⇒ 要扫一遍

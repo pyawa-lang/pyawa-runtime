@@ -222,7 +222,7 @@ fn get_executor_native(
 /// 实测：0 个位置实参 ⇒ `stack_effect() takes at least 1 positional argument (0 given)`；
 /// 3 个 ⇒ `stack_effect() takes at most 2 positional arguments (3 given)`（`jump` 是**仅关键字**）；
 /// 越界 ⇒ `ValueError: invalid opcode or oparg`。
-fn stack_effect_native(
+pub(crate) fn stack_effect_native(
     instance: &Instance,
     _bound: Option<NonNull<Header>>,
     args: &[NonNull<Header>],
@@ -271,6 +271,12 @@ fn stack_effect_native(
     let Some(opcode) = opcode else {
         return Err(instance.raise_builtin_error("ValueError", "invalid opcode or oparg"));
     };
+    if pyawa_core::opcode_metadata::PYAWA_SPECIFIC
+        .iter()
+        .any(|(_, specific)| *specific == opcode)
+    {
+        return Err(instance.raise_builtin_error("ValueError", "invalid opcode or oparg"));
+    }
     match pyawa_core::opcode::stack_effect(opcode, oparg, jump) {
         Ok(effect) => Ok(instance.new_int(i64::from(effect))),
         Err(_) => Err(instance.raise_builtin_error("ValueError", "invalid opcode or oparg")),

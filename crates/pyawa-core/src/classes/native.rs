@@ -416,21 +416,6 @@ pub fn native_build_class(instance: &Instance) -> NonNull<Header> {
 
 /// 帧：把命名空间交给类体（供 [`crate::executor::run_class_body`] 用）。
 ///
-/// **类 `__qualname__` 在类型字典里的私有存放键**（task-13 #d，**一处真相**的键名）。
-///
-/// 参照 3.14 的 `type_new` 把类命名空间里的 `__qualname__` 收进**类型槽**（类字典里**没有**
-/// 这个公开键）⇒ 本层没有对应字段（`type_object.rs` 在本任务写域外）⇒ 存进类型字典的
-/// **私有键**（读侧 [`crate::Instance::type_qualname_value`] 一处）。键名以 `__…__` 收尾
-/// ⇒ `enum`／`dataclasses` 一类按"dunder 名"过滤的遍历不会把它当成员/字段（与既有私有键手法一致）。
-pub(crate) const TYPE_QUALNAME_KEY: &str = "__pyawa_qualname__";
-
-/// **类 `__name__` 的 rename 覆盖值存放键**（task-13 #d）：参照里 `C.__name__ = …` 是
-/// `type.__dict__['__name__']` 的 getset `__set__`，**不进类字典**；本层没有类型槽（写域外）
-/// ⇒ 覆盖值存这个私有键（读侧 [`crate::Instance::type_name_value`]）。**类体里**的
-/// `__name__ = …` 仍是普通类属性、留在类字典里（参照也这样：类字典有 `__name__`，
-/// 但 `C.__name__` 读的是类型槽、类字典那份被遮住）。
-pub(crate) const TYPE_NAME_KEY: &str = "__pyawa_name__";
-
 /// **CPython 私有名改写规则**（`BC-66`；与 `compile/mangle.rs` 同一把尺子，**实测校准**）。
 ///
 /// `__spam`（至少两个前导下划线、**不以两个下划线结尾**）⇒ `_<类名去前导下划线>__spam`；

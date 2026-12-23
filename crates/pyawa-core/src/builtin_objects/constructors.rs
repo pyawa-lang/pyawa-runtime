@@ -46,17 +46,37 @@ pub(crate) enum Decimal {
     Value(BigInt),
     /// 参照会报 `ValueError`（非法字面量）。
     NotALiteral,
-    /// 参照**接受**但本层没接线（非 ASCII 数字）⇒ 必须如实报未实现，**不许**冒充 `ValueError`。
-    NotWired,
 }
 
-pub(crate) fn parse_decimal(text: &str) -> Decimal {
-    let trimmed = text.trim_matches(|c: char| c.is_ascii_whitespace());
+/// 单个字符的十进制数字值；`allow_unicode` 时收参照的 Unicode 十进制数字（`unicodedata.decimal`）。
+pub(crate) fn decimal_digit(character: char, allow_unicode: bool) -> Option<u32> {
+    if character.is_ascii() {
+        return character.to_digit(10);
+    }
+    if allow_unicode {
+        crate::unicode_decimal::decimal_value(character as u32)
+    } else {
+        None
+    }
+}
+
+pub(crate) fn parse_decimal(text: &str, allow_unicode: bool) -> Decimal {
+    let trimmed = text.trim_matches(|c: char| {
+        if allow_unicode {
+            c.is_whitespace()
+        } else {
+            c.is_ascii_whitespace()
+        }
+    });
     let (negative, digits) = match trimmed.strip_prefix('-') {
         Some(rest) => (true, rest),
         None => (false, trimmed.strip_prefix('+').unwrap_or(trimmed)),
     };
-    if digits.is_empty() {
+    if digits.is_empty()
+        || digits.starts_with('_')
+        || digits.ends_with('_')
+        || digits.contains("__")
+    {
         return Decimal::NotALiteral;
     }
     let mut cleaned = String::with_capacity(digits.len() + 1);
@@ -66,17 +86,13 @@ pub(crate) fn parse_decimal(text: &str) -> Decimal {
     let mut seen_digit = false;
     for character in digits.chars() {
         if character == '_' {
-            continue; // 实测：`'1_2'` 参照接受
+            continue;
         }
-        match character.to_digit(10) {
-            Some(digit) if character.is_ascii() => {
-                seen_digit = true;
-                cleaned.push(char::from(b'0' + digit as u8));
-            }
-            // 非 ASCII 数字（参照接受）⇒ 未接线；真正的非法字符 ⇒ 参照报 ValueError
-            Some(_) => return Decimal::NotWired,
-            None => return Decimal::NotALiteral,
-        }
+        let Some(digit) = decimal_digit(character, allow_unicode) else {
+            return Decimal::NotALiteral;
+        };
+        seen_digit = true;
+        cleaned.push(char::from(b'0' + digit as u8));
     }
     if !seen_digit {
         return Decimal::NotALiteral;
@@ -175,6 +191,12 @@ pub unsafe fn tuple_new(
             .into_raw()
             .cast::<Header>());
     };
+    // **`tuple(元组)`**：精确 tuple 直接返回同一个对象（CPython 快路；子类仍造新实例）。
+    if class == tuple_type && instance.type_of(*source) == tuple_type {
+        // SAFETY: source 由调用方保证存活；返回新增引用。
+        unsafe { instance.incref_object(source.as_ptr()) };
+        return Ok(*source);
+    }
     // **`tuple(可迭代)`**（第 184 轮，与 `list_new` 同款 ✓）：容器走快路 ✓，其余走
     // **`iter_object` ＋ `advance_iterator`**（**一处真相** ✓）。
     let mut items: Vec<NonNull<Header>> = Vec::new();
@@ -227,7 +249,7 @@ pub unsafe fn tuple_new_native(
     instance: &Instance,
     bound: Option<NonNull<Header>>,
     args: &[NonNull<Header>],
-    _kwargs: &[(NonNull<Header>, NonNull<Header>)],
+    kwargs: &[(NonNull<Header>, NonNull<Header>)],
 ) -> Result<NonNull<Header>, crate::ExecError> {
     // **`tuple.__new__` 是 staticmethod 语义** ✓：`tuple.__new__(cls, iterable)` 的 `cls` 是**第一个显式实参** ✓。
     // **两条派发形态都要认** ✓（task-14 尾巴 ✓）：
@@ -257,6 +279,25 @@ pub unsafe fn tuple_new_native(
             "tuple.__new__(X): X is not a type object",
         ));
     };
+    // 参照：`tuple.__new__` 不接受多于一个位置实参；只有子类自己定义了 `__init__` 时，
+    // 关键字实参才留给 `__init__`（`test_tuple.test_keywords_in_subclass` 钉住）。
+    if rest.len() > 1 {
+        return Err(instance.raise_builtin_error(
+            "TypeError",
+            &format!("tuple expected at most 1 argument, got {}", rest.len()),
+        ));
+    }
+    if !kwargs.is_empty() {
+        let object_type = instance.hot_type(HotId::Object).expect("object 已登记");
+        let has_custom_init = instance.type_lookup(class, "__init__")
+            != instance.type_lookup(object_type, "__init__");
+        if !has_custom_init {
+            return Err(instance.raise_builtin_error(
+                "TypeError",
+                "tuple() takes no keyword arguments",
+            ));
+        }
+    }
     unsafe { tuple_new(class, rest, instance) }
 }
 
@@ -467,11 +508,12 @@ pub fn is_default_new(instance: &Instance, found: NonNull<Header>) -> bool {
     // SAFETY: 类型身份刚确认 ⇒ `BuiltinFunctionObject` 载荷。
     let native = unsafe { &*found.as_ptr().cast::<BuiltinFunctionObject>() };
     let handler = native.function();
-    let defaults: [NativeFn; 9] = [
+    let defaults: [NativeFn; 10] = [
         crate::builtin::object::object_new_native as NativeFn,
         type_new_native as NativeFn,
         str_dunder_new as NativeFn,
         int_dunder_new as NativeFn,
+        crate::builtin::int::int_dunder_new_native as NativeFn,
         float_dunder_new as NativeFn,
         bytes_dunder_new as NativeFn,
         list_dunder_new as NativeFn,
@@ -597,11 +639,36 @@ pub unsafe fn exception_new(
     args: &[NonNull<Header>],
     instance: &Instance,
 ) -> Result<NonNull<Header>, crate::ExecError> {
+    let mut class = class;
+    // **`OSError(errno, …)` 的类映射**（`CM-19`）：只有精确 `OSError` 才映射；子类保持自己。
+    if instance.hot_type(HotId::OSError).is_some_and(|oserror| class == oserror) {
+        if let Some(value) = args.first().and_then(|argument| instance.int_value(*argument)) {
+            let name = instance.oserror_class_for_value(value);
+            if name != "OSError" {
+                if let Some(mapped) = instance.type_named(name) {
+                    class = mapped;
+                }
+            }
+        }
+    }
+    // 参照的 `OSError.__new__`：子类**自己**定义了 `__init__` 时，把 `args` 留空，交给
+    // 那个 `__init__`（含 `super().__init__(...)`）决定；否则照常填入构造实参。
+    let oserror_subtype = instance
+        .hot_type(HotId::OSError)
+        .is_some_and(|oserror| instance.is_subtype(class, oserror));
+    let custom_init = oserror_subtype
+        && instance.type_lookup_owner(class, "__init__").is_some_and(|(owner, _)| {
+            Some(owner) != instance.hot_type(HotId::OSError)
+                && Some(owner) != instance.hot_type(HotId::BaseException)
+                && Some(owner) != instance.hot_type(HotId::Object)
+        });
     let mut stored: Vec<NonNull<Header>> = Vec::with_capacity(args.len());
-    for argument in args {
-        // SAFETY: 调用方保证实参存活。
-        unsafe { instance.incref_object(argument.as_ptr()) };
-        stored.push(*argument);
+    if !custom_init {
+        for argument in args {
+            // SAFETY: 调用方保证实参存活。
+            unsafe { instance.incref_object(argument.as_ptr()) };
+            stored.push(*argument);
+        }
     }
     let object = instance.alloc(ExceptionObject::new(
         class,
@@ -611,5 +678,22 @@ pub unsafe fn exception_new(
         core::cell::Cell::new(false),
         core::cell::RefCell::new(None),
     ));
-    Ok(object.into_raw().cast::<Header>())
+    let exception = object.into_raw().cast::<Header>();
+    // **`BlockingIOError.characters_written`**：第三实参是整数时挂上（参照只在有该值时暴露）。
+    let blocking_subtype = instance
+        .type_named("BlockingIOError")
+        .is_some_and(|blocking| instance.is_subtype(class, blocking));
+    if blocking_subtype {
+        if let Some(third) = args.get(2) {
+            if instance.int_of(*third).is_some() {
+                if let Err(error) =
+                    instance.set_attribute_value(exception, "characters_written", *third)
+                {
+                    instance.release(exception);
+                    return Err(error);
+                }
+            }
+        }
+    }
+    Ok(exception)
 }

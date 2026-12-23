@@ -47,6 +47,20 @@ pub(crate) fn compile_class_scope(
     } else {
         statements
     };
+    // **类体既不是函数也不是模块层**：`yield`／`import *` 都在类体里非法。
+    if statements_have_yield(body) {
+        let message = if statements_have_yield_from(body) {
+            "'yield from' outside function"
+        } else {
+            "'yield' outside function"
+        };
+        return Err(CompileError::Syntax(message.to_owned()));
+    }
+    if statements_have_star_import(body) {
+        return Err(CompileError::Syntax(
+            "import * only allowed at module level".to_owned(),
+        ));
+    }
     let mut emitter = Emitter {
         comprehension_locals: Vec::new(),
         pending_cleanups: Vec::new(),
@@ -65,6 +79,8 @@ pub(crate) fn compile_class_scope(
             collect_scope_globals(body, &mut names);
             names
         },
+        class_locals: Vec::new(),
+        class_nonlocals: Vec::new(),
             wide_jumps: Vec::new(),
             resolved_jumps: Vec::new(),
             widen_high: Vec::new(),
@@ -91,6 +107,7 @@ pub(crate) fn compile_class_scope(
         in_epilogue_body: false,
         defer_return_literal: false,
         with_exit_stack: Vec::new(),
+        return_cleanups: Vec::new(),
             with_async_stack: Vec::new(),
         with_body_end: None,
         with_return_holes: Vec::new(),
@@ -142,6 +159,7 @@ pub(crate) fn compile_class_scope(
     // `_localized_month` 就是这么炸的 ✓）。只收内联推导式目标（普通赋值是 `STORE_NAME` ✗、
     // 类体里的 `:=` 也不是 local ✗ —— 见 `symbols::collect_class_locals` 的注释 ✓）。
     crate::compile::symbols::collect_class_locals(&mut emitter, body);
+    crate::compile::symbols::prepare_class_scope(&mut emitter, body);
     // `__classdict__` 的 localsplus 槽：**追加 cell 的第一格** ＝ `varnames` 之后 ✓
     //（cellvars 里只有它 ✓；`appended_cells_before(0) == 0` ✓）。
     let classdict_slot = emitter.unit.varnames.len();
@@ -340,6 +358,20 @@ pub(crate) fn compile_scope(
     } else {
         statements
     };
+    // **作用域限定语法**：`yield` 只能在函数里；``from … import *`` 只能在模块层。
+    if kind != ScopeKind::Function && statements_have_yield(body) {
+        let message = if statements_have_yield_from(body) {
+            "'yield from' outside function"
+        } else {
+            "'yield' outside function"
+        };
+        return Err(CompileError::Syntax(message.to_owned()));
+    }
+    if kind != ScopeKind::Module && statements_have_star_import(body) {
+        return Err(CompileError::Syntax(
+            "import * only allowed at module level".to_owned(),
+        ));
+    }
     let mut emitter = Emitter {
         comprehension_locals: Vec::new(),
         pending_cleanups: Vec::new(),
@@ -355,9 +387,15 @@ pub(crate) fn compile_scope(
             // 实测"收集在 A 实例、发存储却在 B 实例"✗（该作用域会被编两趟 ✓）
             // ⇒ 必须在**每个实例**构造处直接扫一遍 ✓。
             let mut names = Vec::new();
-            collect_scope_globals(body, &mut names);
+            if kind == ScopeKind::Module {
+                collect_module_globals(body, &mut names);
+            } else {
+                collect_scope_globals(body, &mut names);
+            }
             names
         },
+        class_locals: Vec::new(),
+        class_nonlocals: Vec::new(),
             wide_jumps: Vec::new(),
             resolved_jumps: Vec::new(),
             widen_high: Vec::new(),
@@ -376,6 +414,7 @@ pub(crate) fn compile_scope(
         in_epilogue_body: false,
         defer_return_literal: false,
         with_exit_stack: Vec::new(),
+        return_cleanups: Vec::new(),
             with_async_stack: Vec::new(),
         with_body_end: None,
         with_return_holes: Vec::new(),

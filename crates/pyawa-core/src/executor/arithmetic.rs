@@ -7,6 +7,7 @@
 //! * `use` 块照抄原文件 ✓（`cargo fix` 随后删多余的 ✓），缺失项由自愈循环补 ✓。
 
 use crate::executor::{numeric_payload, percent_format, sequence_repeat, set_operation, unsupported_operand};
+use crate::executor::arithmetic_big::divide_big_ints;
 use crate::HotId;
 use crate::executor::ExecError;
 use crate::header::Header;
@@ -41,6 +42,11 @@ pub fn arithmetic_public(
             return percent_format(instance, &template, right, opcode);
         }
     }
+    if symbol == "%" {
+        if let Some(result) = crate::executor::percent_format_bytes_operator(instance, left, right, opcode) {
+            return result;
+        }
+    }
     // **用户类覆写优先** ✓（第 411 轮，task-22 ✓）：`int` 子类（真 `enum.py` 的 `IntFlag`）在类体里
     // 定义 `__or__`／`__and__`／`__xor__` 一族 ⇒ 参照先查 `type(left).__or__` ✓、命中就以 Python
     // 语义调用 ✓；先前这里按**载荷**（int）直接走原生运算 ✗ ⇒ `Flags.X | Flags.Y` 得到**普通 int**
@@ -69,17 +75,9 @@ pub fn arithmetic_public(
                 return Ok(result);
             }
         }
-        // **双方都返回 `NotImplemented`** ⇒ 参照报 `unsupported operand type(s) for <op>: 'A' and 'B'` ✓
-        //（round 67：`DummyIntegral.__truediv__` 返回 `NotImplemented`、本层先前悄悄退回原生 int 除法 ✗
-        // ⇒ `test_numeric_tower.test_fractions` 的 `assertRaises(TypeError)` 红 ✓）。
-        let left_name = instance.type_name(instance.type_of(left)).to_owned();
-        let right_name = instance.type_name(instance.type_of(right)).to_owned();
-        return Err(instance.raise_builtin_error(
-            "TypeError",
-            &format!("unsupported operand type(s) for {symbol}: '{left_name}' and '{right_name}'"),
-        ));
+        // **双方都返回 `NotImplemented`** ⇒ 与最终回退共用同一条报文（含 `** or pow()` 口径）。
+        return Err(unsupported_operand(instance, left, right, symbol));
     }
-
     // **`str % value`**（printf 风格）✓（第 281 轮）：`Lib/` 里遍地都是 ✓ —— 实测第一个撞上的是
     // `codecs.py` 的 `raise SystemError('… %s' % e)` ✓（`encodings.*` 那一族因此全红 ✗）。
     if symbol == "%" {
@@ -142,6 +140,16 @@ pub fn arithmetic_public(
         return complex_arithmetic(instance, left, right, symbol, opcode);
     }
     if symbol == "/" {
+        // 所有 `int / int` 都走正确舍入的任意精度除法（避免小整数的双重舍入）。
+        if let (Some(left_integer), Some(right_integer)) =
+            (instance.int_of(left), instance.int_of(right))
+        {
+            return divide_big_ints(
+                instance,
+                &left_integer.to_bigint(),
+                &right_integer.to_bigint(),
+            );
+        }
         let left_number = numeric_payload(instance, left).ok_or_else(|| {
             unsupported_operand(instance, left, right, "/")
         })?;
@@ -181,8 +189,14 @@ pub fn arithmetic_public(
             .ok_or_else(|| unsupported_operand(instance, left, right, symbol))?;
         let b = numeric_payload(instance, right)
             .ok_or_else(|| unsupported_operand(instance, left, right, symbol))?;
-        // 超大整数折成 `f64` 会到无穷 ⇒ 参照报 `OverflowError`（与 `/` 那条同一口径 ✓）
-        if b.is_infinite() || a.is_infinite() {
+        // 超大整数折成 `f64` 会到无穷 ⇒ 参照报 `OverflowError`；**浮点自身的 inf**
+        // 不是整数溢出，必须按 IEEE 正常传播（`inf + 1 == inf`、`inf - inf == nan`）。
+        let integer_overflow = |value: NonNull<Header>| {
+            instance
+                .int_of(value)
+                .is_some_and(|integer| integer.to_bigint().to_f64().is_infinite())
+        };
+        if integer_overflow(left) || integer_overflow(right) {
             return Err(instance.raise_builtin_error(
                 "OverflowError",
                 "int too large to convert to float",
@@ -208,16 +222,24 @@ pub fn arithmetic_public(
                 if b == 0.0 {
                     return Err(instance.raise_builtin_error("ZeroDivisionError", "division by zero"));
                 }
-                // 参照的 `%` 取**除数**的符号（`math.fmod` 取被除数 ⇒ 不能直接用 ✓）
-                a - (a / b).floor() * b
+                // 参照的 `%` 取**除数**的符号；`a % b` 的 `fmod` 语义在无穷除数下仍正确。
+                let remainder = a % b;
+                if remainder == 0.0 {
+                    f64::from_bits(0).copysign(b)
+                } else if (b < 0.0) != (remainder < 0.0) {
+                    remainder + b
+                } else {
+                    remainder
+                }
             }
             "**" => {
-                // 负底数 ＋ 非整数指数在参照里给**复数** ⇒ 本层如实报未实现（不静默给 NaN ✗）
-                if a < 0.0 && b.fract() != 0.0 {
-                    return Err(ExecError::Unsupported {
-                        opcode,
-                        what: "浮点幂：负底数配非整数指数（参照给复数）尚未接线",
-                    });
+                // 零底数的有限负指数 ⇒ 除零；`0.0 ** -inf` 仍按 IEEE 给 inf。
+                if a == 0.0 && b.is_finite() && b < 0.0 {
+                    return Err(instance.raise_builtin_error("ZeroDivisionError", "0.0 cannot be raised to a negative power"));
+                }
+                // 有限负底数 ＋ 有限非整数指数 ⇒ 参照转复数幂（`(-2.0) ** 0.5`）。
+                if a < 0.0 && a.is_finite() && b.is_finite() && b.fract() != 0.0 {
+                    return complex_power(instance, (a, 0.0), (b, 0.0));
                 }
                 a.powf(b)
             }
@@ -281,22 +303,22 @@ pub fn arithmetic_public(
                 _ => wide_left.bit_xor(&wide_right),
             },
             "<<" | ">>" => {
-                // 位移量：负数 ⇒ `ValueError`（实测 `negative shift count`）
+                // 负位移量（含装不下 i64 的巨负）⇒ ValueError；0 << 任何非负位移量都是 0。
+                if wide_right.signum() < 0 {
+                    return Err(instance.raise_builtin_error("ValueError", "negative shift count"));
+                }
+                if symbol == "<<" && wide_left.is_zero() {
+                    return Ok(instance.new_int_value(IntValue::Small(0)));
+                }
                 let Some(count) = b.to_i64() else {
-                    // 装不下 `i64` 的位移量：`<<` 一律超出实现上限 ⇒ `MemoryError`（实测同款）；
-                    // `>>` 一定超过位宽 ⇒ 正数 0、负数 -1（`shr` 自己处理）
                     if symbol == "<<" {
                         return Err(instance.raise_builtin_error("MemoryError", ""));
                     }
                     return Ok(instance.new_int_value(IntValue::from_big(wide_left.shr(u64::MAX))));
                 };
-                if count < 0 {
-                    return Err(instance.raise_builtin_error("ValueError", "negative shift count"));
-                }
                 let count = count as u64;
                 if symbol == "<<" {
                     let Some(shifted) = wide_left.shl(count) else {
-                        // 实测：`1 << 2**62` ⇒ `MemoryError`（消息为空）
                         return Err(instance.raise_builtin_error("MemoryError", ""));
                     };
                     shifted
@@ -578,7 +600,7 @@ fn complex_quotient(a: (f64, f64), b: (f64, f64)) -> (f64, f64) {
 
 /// 复数幂：CPython `_Py_c_pow` 的两条路 ✓ —— 指数是**小整数**（`|n| <= 100` 的整数值）时
 /// 走**重复平方**（结果与参照逐位一致 ✓，`(2+3j)**100` 那种靠它 ✓）；否则走极坐标 ✓。
-fn complex_power(
+pub fn complex_power(
     instance: &Instance,
     base: (f64, f64),
     exponent: (f64, f64),
@@ -773,3 +795,4 @@ pub fn hash_complex_parts(real: f64, imag: f64) -> i64 {
     let combined = real_hash.wrapping_add(HASH_IMAG.wrapping_mul(imag_hash));
     if combined == -1 { -2 } else { combined }
 }
+

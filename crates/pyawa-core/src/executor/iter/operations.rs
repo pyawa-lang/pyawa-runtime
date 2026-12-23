@@ -144,7 +144,8 @@ pub(crate) fn contains(
         let object = unsafe { &*container.as_ptr().cast::<TupleObject>() };
         for index in 0..object.len() {
             let element = object.item(index).expect("下标在范围内");
-            if crate::executor::protocol::equality_public(instance, item, element)? {
+            // 参照 `tuplecontains`：逐项 `element == item`（查找值在右）。
+            if crate::executor::protocol::equality_public(instance, element, item)? {
                 return Ok(true);
             }
         }
@@ -285,37 +286,6 @@ pub(crate) fn contains(
         "TypeError",
         &format!("argument of type '{name}' is not a container or iterable"),
     ))
-}
-
-/// 把 Rust 的 `1.234568e4` 归一成 C 的 `1.234568e+04` ✓（指数至少两位、带符号 ✓）。
-pub(crate) fn normalize_exponent(text: &str, upper: bool) -> String {
-    let Some((mantissa, exponent)) = text.split_once(['e', 'E']) else {
-        return text.to_owned();
-    };
-    let exponent: i32 = exponent.parse().unwrap_or(0);
-    let marker = if upper { 'E' } else { 'e' };
-    format!("{mantissa}{marker}{}{:02}", if exponent < 0 { '-' } else { '+' }, exponent.abs())
-}
-
-/// 去掉 `%g` 结果末尾多余的零与孤立的小数点 ✓。
-pub(crate) fn strip_trailing_zeros(text: &str) -> String {
-    let Some((mantissa, exponent)) = text.split_once(['e', 'E']) else {
-        if text.contains('.') {
-            return text.trim_end_matches('0').trim_end_matches('.').to_owned();
-        }
-        return text.to_owned();
-    };
-    let trimmed = if mantissa.contains('.') {
-        mantissa.trim_end_matches('0').trim_end_matches('.')
-    } else {
-        mantissa
-    };
-    let exponent: i32 = exponent.parse().unwrap_or(0);
-    if exponent == 0 {
-        trimmed.to_owned()
-    } else {
-        format!("{trimmed}e{}{:02}", if exponent < 0 { '-' } else { '+' }, exponent.abs())
-    }
 }
 
 /// **序列拼接／`+` 的公开入口**（`operator.concat` 与 `operator.add` 共用；将来 `BINARY_OP` 的 `+` 也用它）。

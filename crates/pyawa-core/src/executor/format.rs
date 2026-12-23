@@ -5,10 +5,9 @@
 //!
 //! * 派发表 `format_method_native` **不搬** ✓（族之间的粘合层 ✓）；
 //! * **`advance_iterator` 已搬到 [`super::iter_advance`]**（它属迭代器协议，不是 format 族）✓；
-//! * 仍在原处的被引用项：`concat_public`、`contains`、`iter_value`、`iterable_item`、`iterable_length`、`normalize_exponent`、`strip_trailing_zeros`、`truthiness` ✓；
+//! * 仍在原处的被引用项：`concat_public`、`contains`、`iter_value`、`iterable_item`、`iterable_length`、`truthiness` ✓；
 //! * `use` 块照抄原文件 ✓（`cargo fix` 随后删多余的 ✓），缺失项由自愈循环补 ✓。
 
-use crate::executor::{normalize_exponent, strip_trailing_zeros};
 use core::cell::Cell;
 use crate::CodeObject;
 use crate::ExceptionObject;
@@ -46,6 +45,7 @@ pub(crate) fn format_wtf8_str(
     if spec.sign.is_some()
         || spec.alternate
         || spec.grouping.is_some()
+        || spec.grouping_fraction.is_some()
         || matches!(spec.align, Some('='))
         || !matches!(spec.ty, None | Some('s'))
     {
@@ -107,6 +107,25 @@ pub(crate) fn format_value_with_spec(
         }
         match crate::format::parse(spec_text) {
             Ok(spec) => {
+                // 与 `str.__format__` 同序：先校类型码，再拒绝 `z`（round 52）。
+                if let Some(code) = spec.ty {
+                    if code != 's' {
+                        return crate::builtin_objects::formatting::format_outcome(
+                            instance,
+                            Err(crate::format::SpecError::UnknownCode(code)),
+                            "str",
+                            instance.int_max_str_digits(),
+                        );
+                    }
+                }
+                if spec.z {
+                    return crate::builtin_objects::formatting::format_outcome(
+                        instance,
+                        Err(crate::format::SpecError::NegativeZeroString),
+                        "str",
+                        instance.int_max_str_digits(),
+                    );
+                }
                 if let Some(formatted) = format_wtf8_str(instance, value, &spec) {
                     return Ok(formatted);
                 }
@@ -153,7 +172,7 @@ pub(crate) fn format_value_with_spec(
             crate::frame::TextProtocol::Format,
         ));
     }
-    let outcome = match crate::executor::attribute_lookup(instance, value, "__format__") {
+    let outcome = match crate::executor::attribute::attribute_lookup_special(instance, value, "__format__") {
         Ok(crate::executor::Attribute::Method { function, this }) => {
             let args = vec![instance.new_str(spec_text)];
             crate::executor::call_callable(instance, function, Some(this), args, Vec::new(), opcode)
@@ -186,14 +205,32 @@ pub fn call_format_dunder(
     value: NonNull<Header>,
     spec: &str,
 ) -> Result<Option<NonNull<Header>>, ExecError> {
-    let Ok(Some(method)) = instance.attribute_optional_of(value, "__format__") else {
-        return Ok(None);
+    // `__format__` 是特殊方法：**按 `type(value)` 的 MRO 找**，不是普通属性通道。
+    // 类对象（value 本身是 `type` 的实例）因此要走**元类 MRO**；普通 `attribute_lookup`
+    // 会在类自己的命名空间里找到实例用的 `__format__`（未绑定）⇒ 调用缺 self。
+    let attribute = match crate::executor::attribute::attribute_lookup_special(instance, value, "__format__") {
+        Ok(attribute) => attribute,
+        Err(ExecError::Raised { exception }) => {
+            // SAFETY: exception 是存活对象。
+            let ty = unsafe { exception.get().as_ref() }.ty();
+            if instance.is_subtype(
+                ty,
+                instance.hot_type(crate::HotId::AttributeError).expect("AttributeError 已登记"),
+            ) {
+                exception.discard();
+                return Ok(None);
+            }
+            return Err(ExecError::Raised { exception });
+        }
+        Err(error) => return Err(error),
     };
     let spec_value = instance.new_str(spec);
     {
         let Some(caller) = instance.current_frame() else {
             instance.release(spec_value);
-            instance.release(method);
+            if let crate::executor::Attribute::Owned(found) = attribute {
+                instance.release(found);
+            }
             return Err(instance.raise_builtin_error("SystemError", "format 缺少当前帧"));
         };
         // SAFETY: caller 正在执行本次 format() 调用。
@@ -201,8 +238,35 @@ pub fn call_format_dunder(
         caller.set_call_completion(crate::frame::CallCompletion::Text(
             crate::frame::TextProtocol::Format,
         ));
-        let outcome = crate::executor::call::call_callable(instance, method, None, vec![spec_value], Vec::new(), 0);
-        instance.release(method);
+        // **round 46**：`format(容器, "")` 走 `object.__format__` ⇒ `str(容器)`；元素用户
+        // `__repr__` 需要 repr worklist 挂起。与 FORMAT_SIMPLE 同一口径；只对空的容器规格置位。
+        let armed_before = caller.native_plan_armed();
+        if spec.is_empty()
+            && crate::builtin_objects::repr_worklist::inline_kind(instance, value).is_some()
+        {
+            caller.set_native_plan_armed(true);
+        }
+        let outcome = match attribute {
+            crate::executor::Attribute::Method { function, this } => {
+                crate::executor::call::call_callable(instance, function, Some(this), vec![spec_value], Vec::new(), 0)
+            }
+            crate::executor::Attribute::Value(found) => {
+                crate::executor::call::call_callable(instance, found, Some(value), vec![spec_value], Vec::new(), 0)
+            }
+            crate::executor::Attribute::Owned(found) => {
+                let outcome = crate::executor::call::call_callable(
+                    instance,
+                    found,
+                    Some(value),
+                    vec![spec_value],
+                    Vec::new(),
+                    0,
+                );
+                instance.release(found);
+                outcome
+            }
+        };
+        caller.set_native_plan_armed(armed_before);
         return match outcome {
             Err(ExecError::DeferredScriptCall {
                 frame,
@@ -274,6 +338,38 @@ pub(crate) fn pad_number(
     }
 }
 
+/// old-style `%` 的 `*` 宽度（round 53）：越界按参照报 `MemoryError`，返回（绝对值，是否左对齐）。
+pub(crate) fn percent_star_width(instance: &Instance, number: i64) -> Result<(usize, bool), ExecError> {
+    let Some(magnitude) = number.checked_abs() else {
+        return Err(instance.raise_builtin_error("MemoryError", ""));
+    };
+    if magnitude > i32::MAX as i64 {
+        return Err(instance.raise_builtin_error("MemoryError", ""));
+    }
+    Ok((magnitude as usize, number < 0))
+}
+
+/// old-style `%` 的 `*` 精度：超出 C int 报参照的 `OverflowError`，负数按 0。
+pub(crate) fn percent_star_precision(instance: &Instance, number: i64) -> Result<usize, ExecError> {
+    if number > i32::MAX as i64 {
+        return Err(instance.raise_builtin_error(
+            "OverflowError",
+            "Python int too large to convert to C int",
+        ));
+    }
+    Ok(if number < 0 { 0 } else { number as usize })
+}
+
+/// old-style `%` 的整数精度：至少 `precision` 位，前补 `0`（round 53）。
+pub(crate) fn pad_digits_precision(digits: String, precision: Option<usize>) -> String {
+    match precision {
+        Some(limit) if digits.len() < limit => {
+            format!("{}{}", "0".repeat(limit - digits.len()), digits)
+        }
+        _ => digits,
+    }
+}
+
 /// 按宽度／对齐拼一段文本（`%s` 一族；**零填充对它无效** ✓，照参照 ✓）。
 pub(crate) fn pad_text(out: &mut String, text: &str, width: Option<usize>, left_align: bool) {
     let length = text.chars().count();
@@ -316,15 +412,22 @@ pub(crate) fn integer_digits(
     if let Some(number) = instance.int_value(value) {
         return Ok((number < 0, digits(number.unsigned_abs())));
     }
-    if instance.int_of(value).is_some() {
-        let text = instance.object_str(value)?;
-        if base != 10 {
-            return Err(instance.raise_builtin_error(
-                "NotImplementedError",
-                "大整数的 `%x`／`%X`／`%o` 尚未接线（十进制可以）",
-            ));
+    if let Some(integer) = instance.int_of(value) {
+        if base == 10 {
+            let text = instance.object_str(value)?;
+            return Ok((text.starts_with('-'), text.trim_start_matches('-').to_owned()));
         }
-        return Ok((text.starts_with('-'), text.trim_start_matches('-').to_owned()));
+        let big = integer.to_bigint();
+        let negative = big.signum() < 0;
+        let magnitude = big.abs();
+        let digits = match (base, upper) {
+            (16, false) => magnitude.to_radix(16),
+            (16, true) => magnitude.to_radix(16).to_uppercase(),
+            (8, _) => magnitude.to_radix(8),
+            (2, _) => magnitude.to_radix(2),
+            _ => magnitude.to_radix(10),
+        };
+        return Ok((negative, digits));
     }
     if let Some(number) = instance.float_value(value) {
         if integer_only {
@@ -366,6 +469,8 @@ pub(crate) fn float_digits(
     value: NonNull<Header>,
     conversion: char,
     precision: usize,
+    alternate: bool,
+    bytes_mode: bool,
 ) -> Result<String, ExecError> {
     let number = instance
         .float_value(value)
@@ -373,10 +478,12 @@ pub(crate) fn float_digits(
     let Some(number) = number else {
         // 参照实测：`'%f' % 'x'` ⇒ `TypeError: must be real number, not str` ✓
         // （与 `%d` 那条 `%d format: a real number is required, not str` **不同** ✓ —— 两条都量过 ✓）
-        return Err(instance.raise_builtin_error(
-            "TypeError",
-            &format!("must be real number, not {}", instance.type_name(instance.type_of(value))),
-        ));
+        let message = if bytes_mode {
+            format!("float argument required, not {}", instance.type_name(instance.type_of(value)))
+        } else {
+            format!("must be real number, not {}", instance.type_name(instance.type_of(value)))
+        };
+        return Err(instance.raise_builtin_error("TypeError", &message));
     };
     let upper = conversion.is_ascii_uppercase();
     if number.is_nan() {
@@ -392,31 +499,21 @@ pub(crate) fn float_digits(
     }
     let sign = if number.is_sign_negative() { "-" } else { "" };
     let magnitude = number.abs();
-    let body = match conversion {
-        'f' | 'F' => format!("{magnitude:.precision$}"),
-        'e' | 'E' => normalize_exponent(&format!("{magnitude:.precision$e}"), upper),
-        _ => {
-            // `%g` 的口径：指数 < -4 或 ≥ 精度 ⇒ 走 `e`（精度 −1），否则走 `f`（精度 −1−指数）；
-            // 末尾的零与孤立的小数点**去掉**（除非给了 `#` —— 本层 `#` 的这条支随后补 ✓）
-            let significant = precision.max(1);
-            let exponent = if magnitude == 0.0 {
-                0
-            } else {
-                magnitude.log10().floor() as i32
-            };
-            if exponent < -4 || exponent >= significant as i32 {
-                let text = normalize_exponent(
-                    &format!("{magnitude:.prec$e}", prec = significant - 1),
-                    upper,
-                );
-                strip_trailing_zeros(&text)
-            } else {
-                let decimals = (significant as i32 - 1 - exponent).max(0) as usize;
-                let text = format!("{magnitude:.decimals$}");
-                strip_trailing_zeros(&text)
-            }
-        }
+    let ty = match conversion {
+        'f' => 'f',
+        'F' => 'F',
+        'e' => 'e',
+        'E' => 'E',
+        _ => if upper { 'G' } else { 'g' },
     };
+    let spec = crate::format::Spec {
+        precision: Some(precision),
+        ty: Some(ty),
+        alternate,
+        ..crate::format::Spec::default()
+    };
+    let body = crate::format::format_float(magnitude, &spec)
+        .map_err(|_| instance.raise_builtin_error("ValueError", "Invalid format specifier"))?;
     Ok(format!("{sign}{body}"))
 }
 

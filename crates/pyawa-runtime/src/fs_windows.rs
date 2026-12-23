@@ -115,6 +115,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
+mod device;
 mod windows_fs;
 pub(crate) use windows_fs::*;
 pub use windows_fs::{WindowsFs};

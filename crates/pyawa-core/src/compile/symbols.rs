@@ -6,12 +6,18 @@ use super::*;
 
 mod bindings;
 pub(crate) use bindings::*;
+mod class_names;
+pub(crate) use class_names::*;
+mod module_globals;
+pub(crate) use module_globals::*;
 mod lambda;
 pub(crate) use lambda::*;
 mod locals;
 pub(crate) use locals::*;
 mod patterns;
 pub(crate) use patterns::*;
+mod scope_syntax;
+pub(crate) use scope_syntax::*;
 mod walrus;
 pub(crate) use walrus::*;
 

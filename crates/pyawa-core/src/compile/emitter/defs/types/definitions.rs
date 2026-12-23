@@ -221,6 +221,7 @@ impl Emitter {
                     // 方法声明的 `nonlocal count` 传不下去 ✗（`UnboundLocalError` ✓）。
                     let mut class_nonlocals: Vec<String> = Vec::new();
                     super::super::symbols::collect_nested_scope_nonlocals(body, &mut class_nonlocals);
+                    super::super::symbols::collect_nonlocals(body, &mut class_nonlocals);
                     if crate::diag::flag_site!("PYAWA_NL_DEBUG") {
                         eprintln!("[cls] qualname={} nonlocals={:?} cellvars={:?} freevars={:?} varnames={:?}", self.qualname, class_nonlocals, self.unit.cellvars, self.unit.freevars, self.unit.varnames);
                     }
@@ -498,6 +499,8 @@ impl Emitter {
                 // （顺序取内层 `co_names` 的出现序 —— 实测参照的自由变量表就是引用序）
                 let mut nested = nested;
                 let mut closure_freevars: Vec<String> = Vec::new();
+                let mut nested_globals: Vec<String> = Vec::new(); // 自己 global 声明的名字不装进 free 槽
+                super::super::symbols::collect_scope_globals(body, &mut nested_globals);
                 // **类体也是闭包体** ✓（task-24 收口 ②）：泛型类的类体把类型参数当自由变量 ✓ ⇒
                 // 方法体里引用 `T` 时，方法单元要走**同一条**闭包分析 ✓（`LOAD_DEREF` 才发得出 ✓）。
                 if matches!(self.kind, ScopeKind::Function | ScopeKind::Class) {
@@ -521,13 +524,19 @@ impl Emitter {
                                     || self.unit.cellvars.iter().any(|cell| cell == &name)
                                     || self.unit.freevars.iter().any(|free| free == &name)
                             };
-                            if from_here && !closure_freevars.iter().any(|item| item == &name) {
+                            if !nested_globals.iter().any(|global| global == &name)
+                                && from_here
+                                && !closure_freevars.iter().any(|item| item == &name)
+                            {
                                 closure_freevars.push(name);
                             }
                         }
                     }
                     // **内层向外索取的名字**（含隔着若干层的需求 ✓）
                     for wanted in nested.demanded.clone() {
+                        if nested_globals.iter().any(|global| global == &wanted) {
+                            continue;
+                        }
                         let from_here = self.plain_local_slot(&wanted).is_some()
                             || self.unit.cellvars.iter().any(|cell| cell == &wanted)
                             || self.unit.freevars.iter().any(|free| free == &wanted);
@@ -543,6 +552,9 @@ impl Emitter {
                         .into_iter()
                         .chain(nested_unit_names(&nested))
                     {
+                        if nested_globals.iter().any(|global| global == &referenced) {
+                            continue;
+                        }
                         let from_here = self.plain_local_slot(&referenced).is_some()
                             || self.unit.cellvars.iter().any(|cell| cell == &referenced)
                             || self.unit.freevars.iter().any(|free| free == &referenced);
@@ -712,6 +724,8 @@ impl Emitter {
             last_span: span,
             epilogue_span: span,
             global_names: Vec::new(),
+            class_locals: Vec::new(),
+            class_nonlocals: Vec::new(),
             pending: Vec::new(),
             jumps: Vec::new(),
             labels: Vec::new(),
@@ -746,6 +760,7 @@ impl Emitter {
             defer_return_literal: false,
             with_return_span: None,
             with_exit_stack: Vec::new(),
+            return_cleanups: Vec::new(),
             with_async_stack: Vec::new(),
             with_body_end: None,
             with_return_holes: Vec::new(),

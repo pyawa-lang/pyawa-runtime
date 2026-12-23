@@ -21,6 +21,9 @@ pub(crate) fn hash_object_at(
         return Ok(integer.hash());
     }
     if let Some(number) = instance.float_value(object) {
+        if number.is_nan() {
+            return Ok(pyawa_core::hash_object_identity(object));
+        }
         return Ok(pyawa_core::executor::hash_double_value(number));
     }
     if let Some(text) = instance.text_of(object) {
@@ -63,7 +66,9 @@ pub(crate) fn hash_object_at(
     // `hash(fs) == Set._hash(fs)` 钉住 ✓）。算法照抄：`MAX = sys.maxsize`、`MASK = 2*MAX+1`
     // ＝ `u64::MAX` ⇒ 全程 `u64` 环绕，最后折成 `i64`；`-1` 特例改 `590923713` ✓。
     if let Some(frozen) = instance.type_named("frozenset") {
-        if instance.is_subtype(ty, frozen) {
+        if instance.is_subtype(ty, frozen)
+            && instance.type_lookup(ty, "__hash__") == instance.type_lookup(frozen, "__hash__")
+        {
             // 安全口径：走 `Instance::set_items`（借用视图 ✓，stdlib 禁 `unsafe` ✓）。
             let items = instance.set_items(object).unwrap_or_default();
             let n = items.len() as u64;
@@ -79,19 +84,7 @@ pub(crate) fn hash_object_at(
             return Ok(if signed == -1 { 590_923_713 } else { signed });
         }
     }
-    // 参照明确不可哈希的内建（参照置 `__hash__ = None`）⇒ 与参照同文案。
     let name = type_name(instance, object);
-    for unhashable in ["list", "dict", "set", "bytearray"] {
-        if instance
-            .type_named(unhashable)
-            .is_some_and(|base| instance.is_subtype(ty, base))
-        {
-            return Err(instance.raise_builtin_error(
-                "TypeError",
-                &format!("unhashable type: '{name}'"),
-            ));
-        }
-    }
     // **`object()` 实例的哈希**（round 221）：参照 `object.__hash__` 是**身份哈希** ✓
     //（`hashtest` 里 `{object(), object(), object()}` 进 frozenset 要能算 ✓，
     // `Set._hash` 与 `hash(frozenset)` 用同一个函数 ⇒ 只要**同一对象恒定**就一致 ✓）。
@@ -99,11 +92,7 @@ pub(crate) fn hash_object_at(
         .type_named("object")
         .is_some_and(|object_type| ty == object_type)
     {
-        let address = object.as_ptr() as u64;
-        // 轮流移位（`_Py_HashPointer` 的形状 ✓）；避免 `-1` 那个哨兵 ✓。
-        let rotated = address.rotate_left(16);
-        let value = rotated as i64;
-        return Ok(if value == -1 { -2 } else { value });
+        return Ok(pyawa_core::hash_object_identity(object));
     }
     // **宿主对象**（`PLAN` §12.12 oracle）：`attribute_optional_of` 会先在类型 MRO 命中
     // `object.__hash__`，永远走不到宿主回退 ⇒ 先走统一协议入口（宿主优先）。
@@ -142,6 +131,18 @@ pub(crate) fn hash_object_at(
             }
         }
     }
+    // 参照明确不可哈希的内建（参照置 `__hash__ = None`）⇒ 与参照同文案。
+    for unhashable in ["list", "dict", "set", "bytearray"] {
+        if instance
+            .type_named(unhashable)
+            .is_some_and(|base| instance.is_subtype(ty, base))
+        {
+            return Err(instance.raise_builtin_error(
+                "TypeError",
+                &format!("unhashable type: '{name}'"),
+            ));
+        }
+    }
     // **身份哈希一族**（round 103）：函数／绑定方法／类型／模块在参照里都是 **id 基**哈希 ✓
     // （`hash(f) == hash(f)`、不同函数几乎不同 ✓）—— 先前落到"未接线"✗ ⇒ `pprint` 的
     // `_dispatch[type(obj).__repr__]`（拿函数当 dict 键 ✓）当场 `NotImplementedError` ✗
@@ -150,7 +151,7 @@ pub(crate) fn hash_object_at(
         name.as_str(),
         "function" | "builtin_function_or_method" | "method" | "type" | "module"
     ) {
-        return Ok(((object.as_ptr() as isize) >> 4) as i64);
+        return Ok(pyawa_core::hash_object_identity(object));
     }
     // 可哈希但本轮没接的内建（frozenset 等）：如实未实现，不拿身份哈希冒充。
     Err(instance.raise_builtin_error(
@@ -284,9 +285,6 @@ pub(crate) fn siphash13_zero(data: &[u8]) -> u64 {
 // - **不发的警告**（如实偏差）：参照对"两参里给 complex／`__complex__` 的 real"发
 //   `DeprecationWarning`，本层没有该警告通道（结果值一致）。
 //
-// **如实偏差**：`complex` 的 Python 子类构造未接线（core 的 `new_complex` 只造基类实例 ⇒
-// 本层对 `complex.__new__(子类, …)` 如实 `NotImplementedError`，不造错类型的实例）。
-
 pub(crate) fn complex_dunder_new_native(
     instance: &Instance,
     _bound: Option<NonNull<Header>>,
@@ -299,12 +297,6 @@ pub(crate) fn complex_dunder_new_native(
     let Some(complex_type) = instance.type_named("complex") else {
         return Err(instance.raise_builtin_error("NotImplementedError", "`complex` 类型未登记"));
     };
-    if class != complex_type.cast::<Header>() {
-        return Err(instance.raise_builtin_error(
-            "NotImplementedError",
-            "`complex` 的子类构造（`class C(complex)`）本层未接线：core 的 `new_complex` 只造基类实例（如实报）",
-        ));
-    }
     // 参照实测：`complex(z) is z` ⇒ **True**（单参、恰是 `complex`、无关键字 ⇒ 直接返回原对象）。
     if kwargs.is_empty() && args.len() == 2 {
         if instance.type_of(args[1]) == complex_type {
@@ -312,7 +304,11 @@ pub(crate) fn complex_dunder_new_native(
         }
     }
     let (real, imag) = complex_from_arguments(instance, &args[1..], kwargs)?;
-    Ok(instance.new_complex(real, imag))
+    if class == complex_type.cast::<Header>() {
+        return Ok(instance.new_complex(real, imag));
+    }
+    let type_object = class.cast::<pyawa_core::TypeObject>();
+    Ok(instance.new_complex_of_type(type_object, real, imag))
 }
 
 /// 把一次 `complex(...)` 调用的实参解析成 `(real, imag)`（口径见上方注释）。
@@ -661,11 +657,10 @@ pub(crate) fn abs_native(
     if let Some((real, imag)) = instance.complex_value(value) {
         return Ok(instance.new_float(real.hypot(imag)));
     }
-    // **宿主对象**：统一协议入口（宿主 `getattr_fn` 优先，`PLAN` §12.12 oracle）。
-    if instance.has_host_object_ops(value) {
-        if let Some(result) = instance.call_protocol_method(value, "__abs__", &[])? {
-            return Ok(result);
-        }
+    // **任意对象的 `__abs__`**：此前只对宿主对象走协议，普通 Python 实例
+    // （Fraction 等）会落到 TypeError；与 `unary_public` 的 `-x`/`+x` 对齐。
+    if let Some(result) = instance.call_protocol_method(value, "__abs__", &[])? {
+        return Ok(result);
     }
     let message = format!("bad operand type for abs(): '{}'", type_name(instance, value));
     Err(instance.raise_builtin_error("TypeError", &message))
