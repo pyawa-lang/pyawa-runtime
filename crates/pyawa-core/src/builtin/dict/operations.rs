@@ -214,6 +214,8 @@ pub fn dict_init_native(
                 let value = crate::executor::subscript::subscript_read(instance, source, key)?;
                 instance.retain(key);
                 dict_put_owned(instance, target, key, value)?;
+                // `mapping_keys` 交回的是 owned 键；目标字典另留了一份，这里归还物化项。
+                instance.release(key);
             }
         } else if let Some(entries) = instance.dict_entries(source) {
             for (key, value) in entries {
@@ -263,6 +265,10 @@ pub fn dict_init_native(
                 // 同上 ✓：成对可迭代里的**重复键 ⇒ 后者覆盖** ✓（参照实测：
                 // `dict([("a",1),("a",2)])` ⇒ `{"a": 2}` ✓）。
                 dict_put_owned(instance, target, parts[0], parts[1])?;
+                // `iterable_items` 交回的是 owned 项；目标字典另留了一份，归还 pair 与两元素。
+                instance.release(parts[0]);
+                instance.release(parts[1]);
+                instance.release(*pair);
             }
         }
     }
