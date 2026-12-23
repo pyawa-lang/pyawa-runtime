@@ -226,12 +226,12 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 >   语法错 **0** ✓；未实现 **96** ✗／运行期错 **271** ✗（其中 **~89 为断言失败＝真语义差异** ✗）／超时 **12** ✗
 >   （`test_dict`／`test_set`／`test_sort` 等基础测试超时 ⇒ **疑似 hang**，待单独钉 ✗）。
 > - **保证层（语义零差异）**：**单线程** ＋ 纯 Python 源 ＋ 只用**已声明的 C 模块面** ⇒ 以 `MS-13` 的语料为准
->   （现 **484** 例，含 `Lib/` 215（其中 `Lib/test/` 50）＋自建 269；来源列格式 A 见 `tests/conformance/corpus/manifest.tsv`）＋ `MS-19` 的在册差异（现 **9** 条：`DIV-1`／`DIV-2`／`DIV-8`／`DIV-10`…`DIV-15`）。
+>   （现 **485** 例，含 `Lib/` 215（其中 `Lib/test/` 50）＋自建 270；来源列格式 A 见 `tests/conformance/corpus/manifest.tsv`）＋ `MS-19` 的在册差异（现 **9** 条：`DIV-1`／`DIV-2`／`DIV-8`／`DIV-10`…`DIV-15`）。
 > - **已兼容面（当前实况）**：`Lib/` **逐字节同步 804** 个文件（`--check` 全一致 ✓；判据① 的分母仍是上游顶层 **628**）；
 >   可 import 比例 **508/628（80.9%）** ⇒ **判据① 已达标** ✓（阈值 421／67%；复核用
 >   `tools/lib_import_ratio.py`——该仪器**单次读数有 ±1 噪声**，判涨跌要多跑取众数 ✓）；C ABI `AB-1`…`AB-64` 可用；C 模块面按 `CM-14` 的 fan-in 增长，
 >   未提供的走 `CM-6`（`ImportError`，如实）。**能力层**已正式化（M5）：`T-CP-*` 13/13、两 provider 写法不变、体量阻塞阈值已拍板
->   （`DESIGN.md` §9 的 M5 小节）。**兼容性验收**已达成（M6）：`MS-14` 报告 484/484、新差异 0；`MS-19` 补充（合法 Python 被拒）已消除
+>   （`DESIGN.md` §9 的 M5 小节）。**兼容性验收**已达成（M6）：`MS-14` 报告 485/485、新差异 0；`MS-19` 补充（合法 Python 被拒）已消除
 >   （`Lib/test` 语法错 0／可编译 100%，surrogate epic `P3-38` 收口）。
 > - **未兼容面（明确不承诺）**：**多线程程序的语义**（含 GIL 原子性／线程调度；`threading` **允许跑**）·
 >   **C 扩展加载** · free-threading · `.pyc`／`.pyac` 跨实现（自有格式）· `_interpreters` ·
@@ -891,3 +891,4 @@ fast／wasm／windows 全绿；同一处 3 轮不过则停手升级。**开发�
 > - **修订**：2026-12-23 —— set 的 `__hash__` TypeError 包装（含 union；intersection 保留原始 TypeError）与 `enumerate.__doc__` 补齐；语料仍 **482**（自建 **267**＋`Lib/` 215，含 `Lib/test/` 50），探针扩展到 `set_operation_surface` a–af、`enumerate_type_surface` a–h；在册差异 9 条。
 > - **修订**：2026-12-23 —— 补 frozenset 内部内容哈希、精确 frozenset 构造/copy identity、set 用户 `__eq__` 异常与构造参数上限语料 1 条；语料 **483**（自建 **268**＋`Lib/` 215，含 `Lib/test/` 50）；在册差异 9 条。
 > - **修订**：2026-12-23 —— 补 set.__init__、构造器关键字拒绝与自定义 __init__/__new__ 子类语料 1 条；语料 **484**（自建 **269**＋`Lib/` 215，含 `Lib/test/` 50）；在册差异 9 条。
+> - **修订**：2026-12-23 —— 补递归 set／frozenset／子类 repr 循环占位语料 1 条；语料 **485**（自建 **270**＋`Lib/` 215，含 `Lib/test/` 50）；在册差异 9 条。
