@@ -62,6 +62,7 @@ pub use builtin_objects::zip_new;
 pub use builtin_objects::dir_new;
 pub use builtin_objects::enumerate_new;
 pub use builtin_objects::enumerate_dunder_new_native;
+pub use builtin_objects::function_dunder_new_native;
 pub use builtin_objects::native_format_complex;
 pub use builtin_objects::{enumerate_iter_native, enumerate_next_native, enumerate_reduce_native};
 pub use builtin_objects::getframe_native;
