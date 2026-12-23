@@ -1,6 +1,37 @@
 // SPDX-FileCopyrightText: 2026 hyhpdyr
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use super::*;
+/// 类型级 `set.copy`／`frozenset.copy`（`copy.copy(set)` 的 `cls.copy(x)` 路径）。
+pub fn set_copy_type_native(
+    instance: &Instance,
+    bound: Option<NonNull<Header>>,
+    args: &[NonNull<Header>],
+    kwargs: &[(NonNull<Header>, NonNull<Header>)],
+) -> Result<NonNull<Header>, ExecError> {
+    if !kwargs.is_empty() {
+        return Err(instance.raise_builtin_error(
+            "TypeError",
+            "copy() takes no keyword arguments",
+        ));
+    }
+    let (this, rest) = match bound {
+        Some(this) => (this, args),
+        None => match args.split_first() {
+            Some((this, rest)) => (*this, rest),
+            None => {
+                return Err(instance.raise_builtin_error(
+                    "TypeError",
+                    "descriptor 'copy' of 'set' object needs an argument",
+                ))
+            }
+        },
+    };
+    if !rest.is_empty() {
+        return Err(instance.raise_builtin_error("TypeError", "set.copy() takes no arguments"));
+    }
+    set_copy_native(instance, Some(this), &[], &[])
+}
+
 /// set/frozenset 的 reduce 形状：`(类型, (元素列表,), 实例字典或 None)`（参照实测）。
 pub(crate) fn set_reduce_native(
     instance: &Instance,

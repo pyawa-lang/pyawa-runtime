@@ -497,3 +497,4 @@ set_constructor_protocol_surface.py	python	a,b,c,d,e,f,g,h,i,j,k,l,m	-	-
 set_repr_surface.py	python	a,b,c,d	-	-
 set_subclass_protocol_surface.py	python	a,b,c,d,e,f,g,i	-	-
 set_reduce_surface.py	python	a,b,c,d,e,f,g,h	-	-
+object_getstate_surface.py	python	a,b,c,d,e	-	-

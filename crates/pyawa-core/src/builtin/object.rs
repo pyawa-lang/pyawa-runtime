@@ -157,25 +157,7 @@ pub fn object_sizeof_native(
     Ok(instance.new_int(core::mem::size_of::<crate::Header>() as i64))
 }
 
-/// **`object.__getstate__()`**（round 87，PEP 574 一族）：参照 3.11+ 的默认实现 ——
-/// 有实例字典就给（`dict`）；没有就给 `None` ✓。`copy`／`pickle` 的默认状态路径要用它 ✓。
-pub fn object_getstate_native(
-    instance: &Instance,
-    bound: Option<NonNull<Header>>,
-    _args: &[NonNull<Header>],
-    _kwargs: &[(NonNull<Header>, NonNull<Header>)],
-) -> Result<NonNull<Header>, crate::ExecError> {
-    let Some(object) = bound else {
-        return Err(instance.raise_builtin_error(
-            "TypeError",
-            "descriptor '__getstate__' needs an argument",
-        ));
-    };
-    match crate::mounted_instance_dict(instance, object) {
-        Some(mapping) => Ok(instance.retain(mapping)),
-        None => Ok(instance.new_none()),
-    }
-}
+pub use crate::builtin::object_getstate::object_getstate_native;
 
 /// **`object.__reduce__()`**（round 87）：委托 `__reduce_ex__(0)` ✓（参照的默认实现同口径 ✓；
 /// `rlcompleter` 只要求它**可调用**，但把它做成真实现以免影响 `copy`／`pickle` 的默认路径 ✓）。

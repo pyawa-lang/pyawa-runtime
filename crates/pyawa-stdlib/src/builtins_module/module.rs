@@ -336,6 +336,19 @@ pub fn build(instance: &Instance) -> NonNull<Header> {
         }
     }
 
+    // set/frozenset 的类型级 `copy`：`copy.copy(set)` 走 `_copy_builtin_containers` 的
+    // `cls.copy(x)`；实例面仍由 `set_getattr` 槽处理。
+    for name in ["set", "frozenset"] {
+        if let Some(ty) = instance.type_named(name) {
+            let method = make_native(
+                instance,
+                "copy",
+                pyawa_core::set_copy_type_native as pyawa_core::NativeFn,
+            );
+            instance.set_type_attribute(ty, "copy", method);
+        }
+    }
+
     // **数据类型的 `__str__`／`__repr__` 进类型字典** ✓（第 411 轮，task-22 G3 ✓）：
     // `enum.py` 的 `ReprEnum` 分支读 `member_type.__str__`／`__repr__` 给 `StrEnum`／`IntEnum`
     // 装成员格式化 ✓；先前落到元类兜底的 `object.__str__` ✗ ⇒ `str(StrEnum 成员)` 出 repr 形 ✗。

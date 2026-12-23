@@ -17,6 +17,7 @@ pub use builtin::dict::dict_fromkeys_native;
 pub use builtin::object::object_dir_native;
 pub use builtin::object::object_comparison_not_implemented_native;
 pub use builtin::object::object_getstate_native;
+pub use builtin::set::set_copy_type_native;
 pub use builtin::object::object_reduce_native;
 pub use builtin::object::object_sizeof_native;
 pub use builtin::object::hash_object_identity;
