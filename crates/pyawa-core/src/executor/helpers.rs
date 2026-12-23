@@ -106,8 +106,7 @@ pub(crate) fn set_operation(
 /// **取集合元素** ✓（第 205 轮）：`set` 与 `frozenset` **同一载荷** ✓（第 236 轮 ✓）⇒ 两边都认 ✓。
 pub(crate) fn set_items_of(instance: &Instance, object: NonNull<Header>) -> Option<Vec<NonNull<Header>>> {
     let ty = instance.type_of(object);
-    let is_set = Some(ty) == instance.hot_type(HotId::Set) || Some(ty) == instance.hot_type(HotId::FrozenSet);
-    if !is_set {
+    if !instance.hot_subtype_of_any(ty, &[HotId::Set, HotId::FrozenSet]) {
         return None;
     }
     // SAFETY: 类型身份刚确认 ⇒ 载荷就是 `SetObject` ✓。
