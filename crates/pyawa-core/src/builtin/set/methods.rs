@@ -199,6 +199,7 @@ pub(crate) fn set_contains(
         }
         return Ok(None);
     }
+    check_set_element(instance, item, true)?;
     Ok(object
         .position_of_checked(|candidate| {
             crate::executor::values::values_equal_public(instance, candidate, item)
@@ -267,9 +268,10 @@ pub(crate) fn set_add_native(
     let Some(item) = args.first() else {
         return Err(instance.raise_builtin_error(
             "TypeError",
-            "add() takes exactly one argument (0 given)",
+            "set.add() takes exactly one argument (0 given)",
         ));
     };
+    check_set_element(instance, *item, false)?;
     // **哈希索引插入**（round 70）：`set_insert` 自己查重 ✓（转移语义 ⇒ 先 retain ✓）。
     let owned = instance.retain(*item);
     set_insert(instance, set, owned)?;
@@ -301,25 +303,31 @@ pub(crate) fn set_update_native(
     _kwargs: &[(NonNull<Header>, NonNull<Header>)],
 ) -> Result<NonNull<Header>, crate::ExecError> {
     let set = bound_set(instance, bound)?;
-    let Some(iterable) = args.first() else {
-        return Err(instance.raise_builtin_error(
-            "TypeError",
-            "update() takes exactly one argument (0 given)",
-        ));
-    };
-    let items = match instance.iterable_items(*iterable)? {
-        Some(items) => items,
-        None => {
-            return Err(instance.raise_builtin_error("TypeError", "object is not iterable"))
-        }
-    };
-    // `iterable_items` 交的是**新引用** ⇒ 重复项归还、新项由 `set_insert_raw` 接手 ✓
-    //（先前重复项既不放、新项又多 retain 一次 ✗ ⇒ 两处泄漏；round 58 统一口径 ✓）。
-    for item in items {
-        if set_contains(instance, set, item)?.is_some() {
-            instance.release(item);
-        } else {
-            instance.set_insert_raw(set, item);
+    for iterable in args {
+        let items = match instance.iterable_items(*iterable)? {
+            Some(items) => items,
+            None => {
+                let name = instance.type_name(instance.type_of(*iterable));
+                return Err(instance.raise_builtin_error(
+                    "TypeError",
+                    &format!("'{name}' object is not iterable"),
+                ));
+            }
+        };
+        // `iterable_items` 交的是**新引用** ⇒ 重复项归还、新项由 `set_insert_raw` 接手。
+        for item in items {
+            if let Err(error) = check_set_element(instance, item, false) {
+                instance.release(item);
+                return Err(error);
+            }
+            match set_contains(instance, set, item) {
+                Ok(Some(_)) => instance.release(item),
+                Ok(None) => instance.set_insert_raw(set, item),
+                Err(error) => {
+                    instance.release(item);
+                    return Err(error);
+                }
+            }
         }
     }
     Ok(instance.retain(instance.singletons().none()))

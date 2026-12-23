@@ -4,6 +4,28 @@
 
 use super::*;
 
+/// 集合查找／插入参数的不可哈希检查；`allow_set` 为真时 `set` 参数可按相等匹配已有元素
+/// （参照的 `in`／`discard`／`remove` 口径；`add`／`update` 一律拒绝）。
+pub(crate) fn check_set_element(
+    instance: &Instance,
+    item: NonNull<Header>,
+    allow_set: bool,
+) -> Result<(), ExecError> {
+    if let Some((key_name, bad)) = crate::builtin::dict::unhashable_key_type(instance, item) {
+        if allow_set {
+            let set_type = instance.hot_type(HotId::Set).expect("set 已登记");
+            if instance.is_subtype(instance.type_of(item), set_type) {
+                return Ok(());
+            }
+        }
+        return Err(instance.raise_builtin_error(
+            "TypeError",
+            &format!("cannot use '{key_name}' as a set element (unhashable type: '{bad}')"),
+        ));
+    }
+    Ok(())
+}
+
 /// 删除 `item`；返回它是否原本存在。
 fn remove_if_present(
     instance: &Instance,
@@ -59,17 +81,6 @@ pub(crate) fn set_remove_native(
             "set.remove() takes exactly one argument (0 given)",
         ));
     };
-    if let Some((key_name, bad)) = crate::builtin::dict::unhashable_key_type(instance, *item) {
-        let set_type = instance.hot_type(HotId::Set).expect("set 已登记");
-        let set_argument = instance.is_subtype(instance.type_of(*item), set_type);
-        // 参照：set 参数可按相等匹配已有 frozenset 元素（官方 test_remove）；list／dict 等报错。
-        if !set_argument {
-            return Err(instance.raise_builtin_error(
-                "TypeError",
-                &format!("cannot use '{key_name}' as a set element (unhashable type: '{bad}')"),
-            ));
-        }
-    }
     if !remove_if_present(instance, set, *item)? {
         // 参照：`KeyError` 的 `args` 就是那个元素（不是空消息）。
         // SAFETY: item 是借用；异常构造添一份引用。
