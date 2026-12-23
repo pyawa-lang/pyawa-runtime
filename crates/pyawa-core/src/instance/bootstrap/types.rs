@@ -441,6 +441,8 @@ impl Instance {
                 "__call__",
                 crate::builtin_objects::dunder_call_native as crate::NativeFn,
             ),
+            (self.hot_type(HotId::Method).expect("method 已登记"), "__eq__", crate::builtin::object::method_eq_native as crate::NativeFn),
+            (self.hot_type(HotId::Method).expect("method 已登记"), "__ne__", crate::builtin::object::method_ne_native as crate::NativeFn),
             (
                 self.hot_type(HotId::Type).expect("type 已登记"),
                 "__call__",
