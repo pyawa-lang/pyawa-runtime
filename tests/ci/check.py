@@ -220,16 +220,6 @@ RESULT_DISCARD_ALLOWED: tuple[tuple[str, str, str], ...] = (
         '`Utf8Error`（无引用载荷）',
     ),
     (
-        'crates/pyawa-core/src/builtin/int.rs',
-        'Err(_) => {',
-        '`FromUtf8Error`（无引用载荷）',
-    ),
-    (
-        'crates/pyawa-core/src/builtin/int.rs',
-        'Err(_) => {',
-        '`FromUtf8Error`（无引用载荷）',
-    ),
-    (
         'crates/pyawa-core/src/builtin/str/formatting.rs',
         'Err(_) => {',
         '`ParseIntError`（无引用载荷）',

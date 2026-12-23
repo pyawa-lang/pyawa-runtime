@@ -46,17 +46,37 @@ pub(crate) enum Decimal {
     Value(BigInt),
     /// 参照会报 `ValueError`（非法字面量）。
     NotALiteral,
-    /// 参照**接受**但本层没接线（非 ASCII 数字）⇒ 必须如实报未实现，**不许**冒充 `ValueError`。
-    NotWired,
 }
 
-pub(crate) fn parse_decimal(text: &str) -> Decimal {
-    let trimmed = text.trim_matches(|c: char| c.is_ascii_whitespace());
+/// 单个字符的十进制数字值；`allow_unicode` 时收参照的 Unicode 十进制数字（`unicodedata.decimal`）。
+pub(crate) fn decimal_digit(character: char, allow_unicode: bool) -> Option<u32> {
+    if character.is_ascii() {
+        return character.to_digit(10);
+    }
+    if allow_unicode {
+        crate::unicode_decimal::decimal_value(character as u32)
+    } else {
+        None
+    }
+}
+
+pub(crate) fn parse_decimal(text: &str, allow_unicode: bool) -> Decimal {
+    let trimmed = text.trim_matches(|c: char| {
+        if allow_unicode {
+            c.is_whitespace()
+        } else {
+            c.is_ascii_whitespace()
+        }
+    });
     let (negative, digits) = match trimmed.strip_prefix('-') {
         Some(rest) => (true, rest),
         None => (false, trimmed.strip_prefix('+').unwrap_or(trimmed)),
     };
-    if digits.is_empty() {
+    if digits.is_empty()
+        || digits.starts_with('_')
+        || digits.ends_with('_')
+        || digits.contains("__")
+    {
         return Decimal::NotALiteral;
     }
     let mut cleaned = String::with_capacity(digits.len() + 1);
@@ -66,17 +86,13 @@ pub(crate) fn parse_decimal(text: &str) -> Decimal {
     let mut seen_digit = false;
     for character in digits.chars() {
         if character == '_' {
-            continue; // 实测：`'1_2'` 参照接受
+            continue;
         }
-        match character.to_digit(10) {
-            Some(digit) if character.is_ascii() => {
-                seen_digit = true;
-                cleaned.push(char::from(b'0' + digit as u8));
-            }
-            // 非 ASCII 数字（参照接受）⇒ 未接线；真正的非法字符 ⇒ 参照报 ValueError
-            Some(_) => return Decimal::NotWired,
-            None => return Decimal::NotALiteral,
-        }
+        let Some(digit) = decimal_digit(character, allow_unicode) else {
+            return Decimal::NotALiteral;
+        };
+        seen_digit = true;
+        cleaned.push(char::from(b'0' + digit as u8));
     }
     if !seen_digit {
         return Decimal::NotALiteral;

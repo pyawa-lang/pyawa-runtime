@@ -244,6 +244,7 @@ impl Emitter {
                 let dead_normal_exit = block_terminates(body) && items.len() == 1;
                 // **逆序**的退出调用（内层先退）；每条记一个标签，供清理块跳回
                 let mut exit_labels: Vec<usize> = vec![0; items.len()];
+                let mut exit_call_ranges: Vec<(usize, usize)> = vec![(0, 0); items.len()];
                 let mut terminated = true;
                 // **连续 `with` 的余部重放防爆** ✓（task-32 ✓）：余部里含 `with`／`try` 时，
                 // 在最外层清理块重放余部之前打一个标签；清理块正常完成改**跳回**这里（与参照
@@ -260,7 +261,9 @@ impl Emitter {
                         let label = self.new_label();
                         self.mark_label(label);
                         exit_labels[index] = label;
+                        let exit_start = self.unit.code.len();
                         self.emit_with_exit_call(context_span, none_index);
+                        exit_call_ranges[index] = (exit_start, self.unit.code.len());
                     }
                     if needs_continuation {
                         let label = self.new_label();
@@ -279,6 +282,7 @@ impl Emitter {
                     return_holes: body_return_holes.clone(),
                     body_end,
                     exit_labels: exit_labels.clone(),
+                    exit_call_ranges,
                     rest: rest.to_vec(),
                     span: *span,
                     continuation,

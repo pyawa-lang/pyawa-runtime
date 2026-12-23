@@ -164,6 +164,18 @@ impl Emitter {
                 2 * (index + 1) + 2,
                 true,
             );
+            // 内层清理块尾段／层清理抛错 ⇒ 下一层清理块。
+            if index > 0 {
+                let next_cleanup = self.unit.code.len();
+                self.record_exception(cleanup_ends[index], next_cleanup, next_cleanup, self.handler_depth + 2 * index, true);
+            }
+        }
+        // 内层正常 `__exit__` 调用抛错 ⇒ 下一层清理块。
+        for index in 1..count {
+            let (start, end) = plan.exit_call_ranges[index];
+            if end > start {
+                self.record_exception(start, end, cleanup_starts[index - 1], self.handler_depth + 2 * index, true);
+            }
         }
         Ok(terminated)
     }
