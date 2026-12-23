@@ -743,6 +743,23 @@ fn harness_host_path(raw: &[u8]) -> std::path::PathBuf {
     std::path::PathBuf::from(unified)
 }
 
+#[cfg(not(unix))]
+fn harness_device_path(path: &std::path::Path) -> Option<std::path::PathBuf> {
+    let name = path.file_name()?.to_str()?;
+    let trimmed = name.trim_end_matches(|c: char| c == ' ' || c == '.');
+    let stem = trimmed.split('.').next().unwrap_or(trimmed).to_ascii_uppercase();
+    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+        || (stem.len() == 4
+            && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && matches!(stem.as_bytes()[3], b'1'..=b'9'));
+    reserved.then(|| std::path::PathBuf::from(format!(r"\\.\{}", name)))
+}
+
+#[cfg(unix)]
+fn harness_device_path(_path: &std::path::Path) -> Option<std::path::PathBuf> {
+    None
+}
+
 extern "C" fn harness_open(
     _state: *mut core::ffi::c_void,
     path: *const u8,
@@ -755,10 +772,10 @@ extern "C" fn harness_open(
     // SAFETY: 契约同 `SPEC-capabilities.md` §9.1。
     let raw = unsafe { core::slice::from_raw_parts(path, len) };
     let name = harness_host_path(raw);
-    // 目录：只记路径（见 [`OpenEntry`]）；其余：真开文件。
-    let entry = match std::fs::metadata(&name) {
-        Ok(meta) if meta.is_dir() => OpenEntry { file: None, path: name },
-        Ok(_) => match std::fs::File::open(&name) {
+    // Windows 设备名在绝对路径下丢失设备语义；harness 也要用 `\\.\` 打开。
+    let device = harness_device_path(&name);
+    let entry = match device {
+        Some(device) => match std::fs::File::open(&device) {
             Ok(file) => OpenEntry { file: Some(file), path: name },
             Err(error) => {
                 if !errno_out.is_null() {
@@ -768,13 +785,27 @@ extern "C" fn harness_open(
                 return CapStatus::Machine;
             }
         },
-        Err(error) => {
-            if !errno_out.is_null() {
-                // SAFETY: 出参由调用方提供。
-                unsafe { *errno_out = harness_errno(&error) };
+        // 目录：只记路径（见 [`OpenEntry`]）；其余：真开文件。
+        None => match std::fs::metadata(&name) {
+            Ok(meta) if meta.is_dir() => OpenEntry { file: None, path: name },
+            Ok(_) => match std::fs::File::open(&name) {
+                Ok(file) => OpenEntry { file: Some(file), path: name },
+                Err(error) => {
+                    if !errno_out.is_null() {
+                        // SAFETY: 出参由调用方提供。
+                        unsafe { *errno_out = harness_errno(&error) };
+                    }
+                    return CapStatus::Machine;
+                }
+            },
+            Err(error) => {
+                if !errno_out.is_null() {
+                    // SAFETY: 出参由调用方提供。
+                    unsafe { *errno_out = harness_errno(&error) };
+                }
+                return CapStatus::Machine;
             }
-            return CapStatus::Machine;
-        }
+        },
     };
     let id = NEXT_HANDLE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut guard = FILES.lock().expect("句柄表未中毒");
@@ -855,6 +886,13 @@ extern "C" fn harness_readlink(
         // SAFETY: 同上。
         let raw = unsafe { core::slice::from_raw_parts(path, len) };
         let name = harness_host_path(raw);
+        if harness_device_path(&name).is_some() {
+            if !errno_out.is_null() {
+                // SAFETY: 出参由调用方提供。
+                unsafe { *errno_out = 22 }; // EINVAL：设备不是符号链接
+            }
+            return CapStatus::Machine;
+        }
         std::fs::read_link(&name).map(|target| target.to_string_lossy().into_owned().into_bytes())
     };
     match target {
