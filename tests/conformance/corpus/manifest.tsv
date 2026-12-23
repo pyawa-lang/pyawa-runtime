@@ -495,3 +495,4 @@ set_operation_surface.py	python	a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p,q,r,s,t,u,v,w,x,
 set_hash_identity_surface.py	python	a,b,c,d,e,f,g,h,i,j,k	-	-
 set_constructor_protocol_surface.py	python	a,b,c,d,e,f,g,h,i,j,k,l,m	-	-
 set_repr_surface.py	python	a,b,c,d	-	-
+set_subclass_protocol_surface.py	python	a,b,c,d,e,f,g,i	-	-

@@ -649,17 +649,6 @@ pub(crate) fn key_hash_checked_at(
             None => return Ok(Some(mix64(object.as_ptr() as usize as u64))),
         }
     }
-    // 不可哈希的容器（参照 `dict` 也拒它们当键）⇒ `None`（线性兜底；正常路径到不了 ✓）。
-    if [HotId::List, HotId::Dict, HotId::Set, HotId::ByteArray]
-        .into_iter()
-        .any(|id| {
-            instance
-                .hot_type(id)
-                .is_some_and(|base| instance.is_subtype(ty, base))
-        })
-    {
-        return Ok(None);
-    }
     // **用户 `__hash__`**（round 70）：参照的容器哈希就是 `hash(对象)` ✓ —— 先前"其余按身份" ✗
     // ⇒ `{'halibut', HalibutProxy()}`（`HalibutProxy.__hash__` 返回 `hash('halibut')` ✓）里两项
     // 桶不同 ⇒ 去重失败 ✗（`test_numeric_tower.test_hash_normalization` 实测 2 != 1 ✓）。
@@ -670,7 +659,7 @@ pub(crate) fn key_hash_checked_at(
         .hot_type(HotId::Object)
         .and_then(|object_type| instance.type_lookup(object_type, "__hash__"));
     let own_hash = instance.type_lookup(ty, "__hash__");
-    if let Some(hasher) = own_hash.filter(|found| Some(*found) != object_hash) {
+    if let Some(hasher) = own_hash.filter(|found| *found != instance.singletons().none() && Some(*found) != object_hash) {
         if instance.hot_type_is(HotId::Type, ty) {
             // 类型对象的 `__hash__` 是**元类**的 —— 交给身份兜底（与既有行为一致 ✓）。
         } else {
@@ -697,6 +686,18 @@ pub(crate) fn key_hash_checked_at(
             }
             return Ok(None);
         }
+    }
+    if own_hash == Some(instance.singletons().none()) { return Ok(None); }
+    // 不可哈希的容器（参照 `dict` 也拒它们当键）⇒ `None`（线性兜底；正常路径到不了 ✓）。
+    if [HotId::List, HotId::Dict, HotId::Set, HotId::ByteArray]
+        .into_iter()
+        .any(|id| {
+            instance
+                .hot_type(id)
+                .is_some_and(|base| instance.is_subtype(ty, base))
+        })
+    {
+        return Ok(None);
     }
     if instance
         .hot_type(HotId::FrozenSet)

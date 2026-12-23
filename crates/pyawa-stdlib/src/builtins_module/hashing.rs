@@ -66,7 +66,9 @@ pub(crate) fn hash_object_at(
     // `hash(fs) == Set._hash(fs)` 钉住 ✓）。算法照抄：`MAX = sys.maxsize`、`MASK = 2*MAX+1`
     // ＝ `u64::MAX` ⇒ 全程 `u64` 环绕，最后折成 `i64`；`-1` 特例改 `590923713` ✓。
     if let Some(frozen) = instance.type_named("frozenset") {
-        if instance.is_subtype(ty, frozen) {
+        if instance.is_subtype(ty, frozen)
+            && instance.type_lookup(ty, "__hash__") == instance.type_lookup(frozen, "__hash__")
+        {
             // 安全口径：走 `Instance::set_items`（借用视图 ✓，stdlib 禁 `unsafe` ✓）。
             let items = instance.set_items(object).unwrap_or_default();
             let n = items.len() as u64;
@@ -82,19 +84,7 @@ pub(crate) fn hash_object_at(
             return Ok(if signed == -1 { 590_923_713 } else { signed });
         }
     }
-    // 参照明确不可哈希的内建（参照置 `__hash__ = None`）⇒ 与参照同文案。
     let name = type_name(instance, object);
-    for unhashable in ["list", "dict", "set", "bytearray"] {
-        if instance
-            .type_named(unhashable)
-            .is_some_and(|base| instance.is_subtype(ty, base))
-        {
-            return Err(instance.raise_builtin_error(
-                "TypeError",
-                &format!("unhashable type: '{name}'"),
-            ));
-        }
-    }
     // **`object()` 实例的哈希**（round 221）：参照 `object.__hash__` 是**身份哈希** ✓
     //（`hashtest` 里 `{object(), object(), object()}` 进 frozenset 要能算 ✓，
     // `Set._hash` 与 `hash(frozenset)` 用同一个函数 ⇒ 只要**同一对象恒定**就一致 ✓）。
@@ -139,6 +129,18 @@ pub(crate) fn hash_object_at(
                     &format!("unhashable type: '{name}'"),
                 ));
             }
+        }
+    }
+    // 参照明确不可哈希的内建（参照置 `__hash__ = None`）⇒ 与参照同文案。
+    for unhashable in ["list", "dict", "set", "bytearray"] {
+        if instance
+            .type_named(unhashable)
+            .is_some_and(|base| instance.is_subtype(ty, base))
+        {
+            return Err(instance.raise_builtin_error(
+                "TypeError",
+                &format!("unhashable type: '{name}'"),
+            ));
         }
     }
     // **身份哈希一族**（round 103）：函数／绑定方法／类型／模块在参照里都是 **id 基**哈希 ✓
