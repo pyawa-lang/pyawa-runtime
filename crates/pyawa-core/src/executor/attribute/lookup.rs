@@ -66,7 +66,17 @@ pub(crate) fn attribute_lookup_specials(
             if let Some((owner, value)) = instance.type_lookup_owner(object_type, name) {
                 // **自身或"内建基类之上的中间层"都算**（后者是本轮修的格 ✓）；纯内建基类那层
                 // （`dict.update` 这种）留给下面的 `getattr` 槽（走快路 ✓、语义相同 ✓）。
-                if owner == object_type || owner != base {
+                // set 的 `__init__` 在 `set_getattr` 槽（round 63）；strict set 子类这里会先
+                // 命中 `object.__init__` ⇒ 放它落到槽；子类自定义 `__init__`（owner != object）
+                // 仍按快路走。
+                let set_init_uses_getattr = name == "__init__"
+                    && instance
+                        .hot_type(HotId::Object)
+                        .is_some_and(|object| owner == object)
+                    && instance
+                        .hot_type(HotId::Set)
+                        .is_some_and(|set_type| instance.is_subtype(object_type, set_type));
+                if !set_init_uses_getattr && (owner == object_type || owner != base) {
                     let value_type = unsafe { value.as_ref() }.ty();
                     let callable_like = Some(value_type) == instance.hot_type(HotId::Function)
                         || Some(value_type) == instance.hot_type(HotId::BuiltinFunctionOrMethod);

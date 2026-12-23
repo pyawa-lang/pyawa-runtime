@@ -137,6 +137,45 @@ pub(super) fn construct_type_callable(
             "bool() takes no keyword arguments",
         ));
     }
+    let set_like = instance
+        .hot_type(HotId::Set)
+        .is_some_and(|set_type| instance.is_subtype(class, set_type));
+    let frozen_like = instance
+        .hot_type(HotId::FrozenSet)
+        .is_some_and(|frozen_type| instance.is_subtype(class, frozen_type));
+    let keywordless_name = if set_like {
+        Some("set")
+    } else if frozen_like {
+        Some("frozenset")
+    } else {
+        None
+    };
+    // set 子类只有**自定义 `__init__`** 才放行关键字（否则继承的 set.__init__ 会拒绝）；
+    // frozenset 的 `__init__` 宽松 ⇒ 自定义 `__init__` 或 `__new__` 都放行。
+    let set_user_init = instance
+        .type_lookup_owner(class, "__init__")
+        .is_some_and(|(owner, _)| Some(owner) != instance.hot_type(HotId::Object));
+    if let Some(name) = keywordless_name {
+        let allow_keywords = if set_like {
+            set_user_init
+        } else {
+            user_constructor
+        };
+        if !kwargs.is_empty() && !allow_keywords {
+            for argument in args {
+                release(instance, argument);
+            }
+            for (key, value) in kwargs {
+                release(instance, key);
+                release(instance, value);
+            }
+            return Err(raise_builtin(
+                instance,
+                "TypeError",
+                &format!("{name}() takes no keyword arguments"),
+            ));
+        }
+    }
     let float_like = instance
         .hot_type(HotId::Float)
         .is_some_and(|float_type| instance.is_subtype(class, float_type));

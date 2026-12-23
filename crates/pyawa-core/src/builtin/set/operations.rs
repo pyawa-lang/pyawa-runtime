@@ -1,6 +1,45 @@
 // SPDX-FileCopyrightText: 2026 hyhpdyr
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use super::*;
+/// `set` 的 `__init__` 解析到 `object.__init__`（或其自身没有自定义 `__init__`）时为真。
+pub(crate) fn set_init_is_default(
+    instance: &Instance,
+    ty: NonNull<crate::TypeObject>,
+) -> bool {
+    let default_init = instance
+        .hot_type(HotId::Object)
+        .and_then(|object| instance.type_lookup(object, "__init__"));
+    instance
+        .type_lookup(ty, "__init__")
+        .map_or(true, |found| Some(found) == default_init)
+}
+
+/// `set.__init__(self, iterable=…)`：先清空，再按参照把实参收进集合（类型构造路径仍走 `set_new`）。
+pub(crate) fn set_init_native(
+    instance: &Instance,
+    bound: Option<NonNull<Header>>,
+    args: &[NonNull<Header>],
+    kwargs: &[(NonNull<Header>, NonNull<Header>)],
+) -> Result<NonNull<Header>, ExecError> {
+    if !kwargs.is_empty() {
+        return Err(instance.raise_builtin_error("TypeError", "set() takes no keyword arguments"));
+    }
+    let (this, rest) = set_method_receiver(instance, bound, args, "__init__")?;
+    if rest.len() > 1 {
+        let name = instance.type_name(instance.type_of(this));
+        return Err(instance.raise_builtin_error(
+            "TypeError",
+            &format!("{name} expected at most 1 argument, got {}", rest.len()),
+        ));
+    }
+    // SAFETY: `this` 是 set_getattr 交来的本类型 set。
+    unsafe { set_clear(this.as_ptr(), instance) };
+    if rest.is_empty() {
+        return Ok(instance.retain(instance.singletons().none()));
+    }
+    set_update_native(instance, Some(this), &rest, &[])
+}
+
 /// 构造前检查：参数个数，以及精确 frozenset 接收精确 frozenset 时的同一对象。
 pub(crate) fn set_new_precheck(
     instance: &Instance,

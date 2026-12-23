@@ -130,6 +130,7 @@ pub unsafe fn set_getattr(
         "pop" if is_set => set_pop_native,
         "update" if is_set => set_update_native,
         "copy" => set_copy_native,
+        "__init__" if is_set && set_init_is_default(instance, owner_type) => set_init_native,
         // **`issuperset`**（第 722 轮 ✓）：`Lib/ipaddress.py:1776` 的
         // `cls._HEX_DIGITS.issuperset(hextet_str)` 在**导入期**就调它 ✗ ⇒
         // 先前 `'frozenset' object has no attribute 'issuperset'` 把 `ipaddress`
