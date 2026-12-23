@@ -140,16 +140,15 @@ pub fn arithmetic_public(
         return complex_arithmetic(instance, left, right, symbol, opcode);
     }
     if symbol == "/" {
-        // `int / int` 两侧任一超出 f64 时，按位长缩放做除法（`1 / 10**400` 应下溢为 0，
-        // 而不是把分母转成 float 报溢出）。
+        // 所有 `int / int` 都走正确舍入的任意精度除法（避免小整数的双重舍入）。
         if let (Some(left_integer), Some(right_integer)) =
             (instance.int_of(left), instance.int_of(right))
         {
-            let left_big = left_integer.to_bigint();
-            let right_big = right_integer.to_bigint();
-            if left_big.to_f64().is_infinite() || right_big.to_f64().is_infinite() {
-                return divide_big_ints(instance, &left_big, &right_big);
-            }
+            return divide_big_ints(
+                instance,
+                &left_integer.to_bigint(),
+                &right_integer.to_bigint(),
+            );
         }
         let left_number = numeric_payload(instance, left).ok_or_else(|| {
             unsupported_operand(instance, left, right, "/")

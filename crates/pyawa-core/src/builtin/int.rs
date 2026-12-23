@@ -139,6 +139,7 @@ pub unsafe fn int_getattr(
         "bit_count" => int_bit_count_native,
         "is_integer" => int_is_integer_native,
         "as_integer_ratio" => int_as_integer_ratio_native,
+        "__sizeof__" => int_sizeof_native,
         "conjugate" => int_conjugate_native,
         _ => return None,
     };
@@ -388,6 +389,30 @@ pub(crate) fn int_bit_length_native(
     Ok(instance.new_int(bits as i64))
 }
 
+
+/// `int.__sizeof__`：按本实现自报的 32 位 digit 计（36 + 4×ndigits，小整数保持 40 字节）。
+pub(crate) fn int_sizeof_native(
+    instance: &Instance,
+    bound: Option<NonNull<Header>>,
+    args: &[NonNull<Header>],
+    _kwargs: &[(NonNull<Header>, NonNull<Header>)],
+) -> Result<NonNull<Header>, crate::ExecError> {
+    let Some(owner) = bound.or_else(|| args.first().copied()) else {
+        return Err(instance.raise_builtin_error(
+            "TypeError",
+            "descriptor '__sizeof__' of 'int' object needs an argument",
+        ));
+    };
+    let Some(value) = instance.int_of(owner) else {
+        return Err(instance.raise_builtin_error(
+            "TypeError",
+            "descriptor '__sizeof__' for 'int' objects doesn't apply to a foreign object",
+        ));
+    };
+    let bits = value.to_bigint().bit_length() as i64;
+    let digits = ((bits + 31) / 32).max(1);
+    Ok(instance.new_int(36 + 4 * digits))
+}
 
 /// `int.is_integer()`：恒为 `True`。
 pub(crate) fn int_is_integer_native(
@@ -645,7 +670,19 @@ pub unsafe fn int_new(
                 ));
             };
             match parse_radix(&text, base) {
-                Some(value) => Ok(make_int(class, instance, IntValue::from_big(value))),
+                Some((value, radix, digits)) => {
+                    let limit = instance.int_max_str_digits();
+                    if limit != 0 && !radix.is_power_of_two() && digits > limit as usize {
+                        return Err(instance.raise_builtin_error(
+                            "ValueError",
+                            &format!(
+                                "Exceeds the limit ({limit} digits) for integer string conversion: \
+                                 value has {digits} digits; use sys.set_int_max_str_digits() to increase the limit"
+                            ),
+                        ));
+                    }
+                    Ok(make_int(class, instance, IntValue::from_big(value)))
+                }
                 None => Err(instance.raise_builtin_error(
                     "ValueError",
                     &format!("invalid literal for int() with base {base}: '{text}'"),
@@ -661,7 +698,7 @@ pub unsafe fn int_new(
 
 
 /// `int(text, base)` 的解析 ✓（第 601 轮）：空白／正负号／前缀／下划线都按参照实测处理 ✓。
-fn parse_radix(text: &str, base: i64) -> Option<crate::bigint::BigInt> {
+fn parse_radix(text: &str, base: i64) -> Option<(crate::bigint::BigInt, u32, usize)> {
     let trimmed = text.trim_matches(|character: char| character.is_ascii_whitespace());
     let (negative, rest) = match trimmed.strip_prefix('-') {
         Some(rest) => (true, rest),
@@ -705,8 +742,9 @@ fn parse_radix(text: &str, base: i64) -> Option<crate::bigint::BigInt> {
     if base == 0 && !prefixed && digits.starts_with('0') && digits.chars().any(|c| c != '0') {
         return None;
     }
+    let digit_count = digits.chars().count();
     let value = crate::bigint::BigInt::from_str_radix(&digits, radix)?;
-    Some(if negative { value.neg() } else { value })
+    Some((if negative { value.neg() } else { value }, radix, digit_count))
 }
 
 /// `int` 的 `repr`：十进制（大整数走 `BigInt::to_decimal`）。
