@@ -1,6 +1,31 @@
 // SPDX-FileCopyrightText: 2026 hyhpdyr
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use super::*;
+/// 构造前检查：参数个数，以及精确 frozenset 接收精确 frozenset 时的同一对象。
+pub(crate) fn set_new_precheck(
+    instance: &Instance,
+    class: NonNull<crate::TypeObject>,
+    args: &[NonNull<Header>],
+) -> Result<Option<NonNull<Header>>, ExecError> {
+    if args.len() > 1 {
+        let name = instance.type_name(class);
+        return Err(instance.raise_builtin_error(
+            "TypeError",
+            &format!("{name} expected at most 1 argument, got {}", args.len()),
+        ));
+    }
+    if let Some(frozen) = instance.hot_type(HotId::FrozenSet) {
+        if class == frozen {
+            if let Some(source) = args.first() {
+                if instance.type_of(*source) == frozen {
+                    return Ok(Some(instance.retain(*source)));
+                }
+            }
+        }
+    }
+    Ok(None)
+}
+
 /// 按接收者类型造结果集：frozenset 接收者返回 frozenset，其余返回 set。
 pub(crate) fn set_result_with_type(
     instance: &Instance,

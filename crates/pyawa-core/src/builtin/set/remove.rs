@@ -51,6 +51,20 @@ pub(crate) fn wrap_set_hash_error(
     error
 }
 
+/// set 元素的相等比较：用户覆写 `__eq__` 时走完整协议（可抛异常），否则走值快路。
+pub(crate) fn set_elements_equal(
+    instance: &Instance,
+    left: NonNull<Header>,
+    right: NonNull<Header>,
+) -> Result<bool, ExecError> {
+    if crate::executor::protocol::has_custom_eq(instance, left)
+        || crate::executor::protocol::has_custom_eq(instance, right)
+    {
+        return crate::executor::protocol::equality_public(instance, left, right);
+    }
+    crate::executor::values::values_equal_public(instance, left, right)
+}
+
 /// 删除 `item`；返回它是否原本存在。
 pub(crate) fn remove_if_present(
     instance: &Instance,

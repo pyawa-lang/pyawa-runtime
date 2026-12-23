@@ -588,7 +588,7 @@ pub(crate) fn exact_int_equal(
 }
 
 /// 带**原生递归深度**的 `key_hash_checked`（`tuple`／`weakref` 目标链；A-0）。
-fn key_hash_checked_at(
+pub(crate) fn key_hash_checked_at(
     instance: &Instance,
     object: NonNull<Header>,
     depth: usize,
@@ -697,6 +697,12 @@ fn key_hash_checked_at(
             }
             return Ok(None);
         }
+    }
+    if instance
+        .hot_type(HotId::FrozenSet)
+        .is_some_and(|base| instance.is_subtype(ty, base))
+    {
+        return crate::executor::frozenset_hash::frozenset_hash(instance, object, depth);
     }
     // **宿主 `__hash__`**（`PLAN` §12.12 oracle）：`attribute_lookup` 会在类型 MRO 命中
     // `object.__hash__` 后停止、永远走不到宿主回退 ⇒ 这里先直接问宿主钩子（`AB-75` 读序）。
