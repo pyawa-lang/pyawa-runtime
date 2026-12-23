@@ -222,8 +222,15 @@ pub(super) fn step_containers<'a>(instance: &'a Instance, frame: &Owned<'a, Fram
                                 RefCell::new(Vec::new()),
                             ));
                             let set_header = set.into_raw().cast::<Header>();
-                            for item in items {
-                                crate::builtin::set::set_insert(instance, set_header, item)?;
+                            let mut iter = items.into_iter();
+                            while let Some(item) = iter.next() {
+                                if let Err(error) = crate::builtin::set::set_insert(instance, set_header, item) {
+                                    for remaining in iter {
+                                        release(instance, remaining);
+                                    }
+                                    release(instance, set_header);
+                                    return Err(error);
+                                }
                             }
                             frame.get().push(set_header)?;
                         }
@@ -551,9 +558,15 @@ pub(super) fn step_containers<'a>(instance: &'a Instance, frame: &Owned<'a, Fram
                         // SAFETY: 类型身份已确认。
                         unsafe { &*container.as_ptr().cast::<ListObject>() }.extend(items);
                     } else if name == "SET_UPDATE" && ty == instance.hot_type(HotId::Set).expect("set 已登记") {
-                        for item in items {
+                        let mut iter = items.into_iter();
+                        while let Some(item) = iter.next() {
                             // **哈希索引**（round 70）：同 `BUILD_SET` ✓。
-                            crate::builtin::set::set_insert(instance, container, item)?;
+                            if let Err(error) = crate::builtin::set::set_insert(instance, container, item) {
+                                for remaining in iter {
+                                    release(instance, remaining);
+                                }
+                                return Err(error);
+                            }
                         }
                     } else {
                         for item in items {
