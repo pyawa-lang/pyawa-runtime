@@ -24,6 +24,30 @@ use crate::builtin::int_input::{bytes_like_source, invalid_literal, parse_radix,
 /// ⇒ `email.utils` 这一串压在下面 ✓）。
 ///
 /// 返回 `None` ＝ 两个协议都**没定义** ✓（调用方走后面既有的字符串／报错那条路 ✓）。
+/// 找到的 `__int__`／`__index__` 是否由用户（而非 int 的默认实现）定义。
+fn int_protocol_is_user_defined(instance: &Instance, object: NonNull<Header>, name: &str) -> bool {
+    let int_type = instance.hot_type(HotId::Int).expect("int 已登记");
+    match instance.type_lookup_owner(instance.type_of(object), name) {
+        Some((owner, _)) => owner != int_type,
+        None => true,
+    }
+}
+
+/// 发 CPython 3.14 的“协议返回严格 int 子类”弃用警告。
+fn warn_non_exact_int_result(
+    instance: &Instance,
+    name: &str,
+    result_type: NonNull<crate::TypeObject>,
+) {
+    let type_name = instance.type_name(result_type);
+    crate::executor::runtime::warn_deprecation(
+        instance,
+        &format!(
+            "{name} returned non-int (type {type_name}).  The ability to return an instance of a strict subclass of int is deprecated, and may be removed in a future version of Python."
+        ),
+    );
+}
+
 fn dunder_int_value(
     instance: &Instance,
     object: NonNull<Header>,
@@ -48,9 +72,16 @@ fn dunder_int_value(
             unsafe { instance.release_object(callable.as_ptr()) };
         }
         let result = result?;
+        let result_type = instance.type_of(result);
+        let exact_int = Some(result_type) == instance.hot_type(HotId::Int);
         let value = instance.int_of(result);
         // SAFETY: result 是本次调用返回的新引用 ✓。
         unsafe { instance.release_object(result.as_ptr()) };
+        // 参照 3.14：用户 `__int__`／`__index__` 返回严格 int 子类（含 bool）时弃用警告；
+        // int 子类继承的默认 `int.__int__` 返回自身不警告（`test_int_returns_int_subclass`）。
+        if value.is_some() && !exact_int && int_protocol_is_user_defined(instance, object, name) {
+            warn_non_exact_int_result(instance, name, result_type);
+        }
         return match value {
             Some(value) => Ok(Some(value)),
             None => Err(instance.raise_builtin_error(
@@ -478,15 +509,20 @@ fn base_index_value(
     // SAFETY: method 是本函数持有的新引用。
     unsafe { instance.release_object(method.as_ptr()) };
     let result = outcome?;
+    let result_type = instance.type_of(result);
+    let exact_int = Some(result_type) == instance.hot_type(HotId::Int);
     let value = instance.int_of(result);
     let type_name = if value.is_none() {
-        Some(instance.type_name(instance.type_of(result)))
+        Some(instance.type_name(result_type))
     } else {
         None
     };
     // SAFETY: result 是本函数持有的新引用。
     unsafe { instance.release_object(result.as_ptr()) };
     if let Some(value) = value {
+        if !exact_int {
+            warn_non_exact_int_result(instance, "__index__", result_type);
+        }
         return Ok(Some(value));
     }
     Err(instance.raise_builtin_error(

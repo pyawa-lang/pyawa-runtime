@@ -277,6 +277,9 @@ pub(crate) fn parse_statement_for_loop(lexed: &Lexed, cursor: &mut usize, depth:
                 // **第一项可以是名字，也可以是括号／方括号元组** ✓（第 289 轮：
                 // `for (a, b) in …`／`for a, (b, c) in …` ✓）；不是这两种就照旧**如实报错** ✓。
                 let (target, target_span) = match tokens.get(*cursor) {
+                    Some(Lexeme::Name(name)) if is_hard_keyword(name) => {
+                        return Err(CompileError::Syntax(format!("cannot assign to {name}")));
+                    }
                     // **属性／下标目标** ✓（task-25 ✓）：`for d[k] in …`（参照的 `star_target` ✓）
                     Some(Lexeme::Name(_))
                         if matches!(

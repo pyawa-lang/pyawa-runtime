@@ -1,0 +1,85 @@
+// SPDX-FileCopyrightText: 2026 hyhpdyr
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! `set.discard`／`set.remove` 共用的元素删除路径（round 57）。
+
+use super::*;
+
+/// 删除 `item`；返回它是否原本存在。
+fn remove_if_present(
+    instance: &Instance,
+    set: NonNull<Header>,
+    item: NonNull<Header>,
+) -> Result<bool, ExecError> {
+    let Some(existing) = set_contains(instance, set, item)? else {
+        return Ok(false);
+    };
+    // SAFETY: `set_contains` 已确认这是本实例的存活 set。
+    let object = unsafe { &*set.as_ptr().cast::<SetObject>() };
+    let removed = match crate::executor::values::key_hash(instance, existing) {
+        Some(hash) => object.remove_ptr(existing, hash),
+        None => {
+            let position = object.position_of(|candidate| candidate == existing);
+            position.and_then(|position| object.remove_at(position))
+        }
+    };
+    if let Some(removed) = removed {
+        // SAFETY: 被移除的引用原先由本 set 持有。
+        unsafe { instance.release_object(removed.as_ptr()) };
+    }
+    Ok(true)
+}
+
+pub(crate) fn set_discard_native(
+    instance: &Instance,
+    bound: Option<NonNull<Header>>,
+    args: &[NonNull<Header>],
+    _kwargs: &[(NonNull<Header>, NonNull<Header>)],
+) -> Result<NonNull<Header>, ExecError> {
+    let set = bound_set(instance, bound)?;
+    let Some(item) = args.first() else {
+        return Err(instance.raise_builtin_error(
+            "TypeError",
+            "set.discard() takes exactly one argument (0 given)",
+        ));
+    };
+    let _ = remove_if_present(instance, set, *item)?;
+    Ok(instance.retain(instance.singletons().none()))
+}
+
+pub(crate) fn set_remove_native(
+    instance: &Instance,
+    bound: Option<NonNull<Header>>,
+    args: &[NonNull<Header>],
+    _kwargs: &[(NonNull<Header>, NonNull<Header>)],
+) -> Result<NonNull<Header>, ExecError> {
+    let set = bound_set(instance, bound)?;
+    let Some(item) = args.first() else {
+        return Err(instance.raise_builtin_error(
+            "TypeError",
+            "set.remove() takes exactly one argument (0 given)",
+        ));
+    };
+    if let Some((key_name, bad)) = crate::builtin::dict::unhashable_key_type(instance, *item) {
+        let set_type = instance.hot_type(HotId::Set).expect("set 已登记");
+        let set_argument = instance.is_subtype(instance.type_of(*item), set_type);
+        // 参照：set 参数可按相等匹配已有 frozenset 元素（官方 test_remove）；list／dict 等报错。
+        if !set_argument {
+            return Err(instance.raise_builtin_error(
+                "TypeError",
+                &format!("cannot use '{key_name}' as a set element (unhashable type: '{bad}')"),
+            ));
+        }
+    }
+    if !remove_if_present(instance, set, *item)? {
+        // 参照：`KeyError` 的 `args` 就是那个元素（不是空消息）。
+        // SAFETY: item 是借用；异常构造添一份引用。
+        unsafe { instance.incref_object(item.as_ptr()) };
+        let exception = crate::executor::new_exception_with_args(
+            instance,
+            instance.hot_type(HotId::KeyError).expect("KeyError 已登记"),
+            vec![*item],
+        );
+        return Err(crate::executor::raise(instance, exception));
+    }
+    Ok(instance.retain(instance.singletons().none()))
+}

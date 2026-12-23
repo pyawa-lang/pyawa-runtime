@@ -158,6 +158,9 @@ pub(crate) fn parse_with_target_item(
     cursor: usize,
 ) -> Result<(ForTarget, usize), CompileError> {
     match lexed.lexemes.get(cursor) {
+        Some(Lexeme::Name(name)) if is_hard_keyword(name) => {
+            return Err(CompileError::Syntax(format!("cannot assign to {name}")));
+        }
         // **属性／下标目标** ✓（task-25 ✓）：参照的 `as` 后面是任意 `star_target`
         // ⇒ `with ct as self.foo:`（官方 `test_with.py:231`）／`with a as b[0]:` 都合法 ✓。
         // **属性／下标目标（可含调用）** ✓（task-25 ✓）：参照的 `as` 后面是任意 `star_target`
@@ -232,6 +235,9 @@ pub(crate) fn parse_comprehension_target_item(
     cursor: usize,
 ) -> Result<(ComprehensionTarget, usize), CompileError> {
     match lexed.lexemes.get(cursor) {
+        Some(Lexeme::Name(name)) if is_hard_keyword(name) => {
+            return Err(CompileError::Syntax(format!("cannot assign to {name}")));
+        }
         // **星号项**（task-59 ✓）：`for id, *_ in …`／`for *a, b in …` —— 与 `for` 语句目标同口径
         //（这一层发 `UNPACK_EX` ✓；星号只允许一个，由发射期核）。
         Some(Lexeme::Star) => {
@@ -363,6 +369,9 @@ pub(crate) fn parse_for_target_item(
     cursor: usize,
 ) -> Result<(ForTarget, usize), CompileError> {
     match lexed.lexemes.get(cursor) {
+        Some(Lexeme::Name(name)) if is_hard_keyword(name) => {
+            return Err(CompileError::Syntax(format!("cannot assign to {name}")));
+        }
         // **属性／下标目标** ✓（task-25 ✓）：参照语法里 `for`／`with … as` 的目标是任意
         // `star_target` ⇒ `for d[k] in …`／`with C() as (targets[1][0], x)`（官方
         // `test_with.py:689` 一族）都合法 ✓ —— 先前只认名字 ⇒ 括号目标里报"没有收尾" ✗。
