@@ -1,7 +1,67 @@
 // SPDX-FileCopyrightText: 2026 hyhpdyr
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use super::*;
-/// `set.intersection(other, …)`（round 92）：按 `values_equal` 判等；结果顺序按接收者 ✓。
+/// 按接收者类型造结果集：frozenset 接收者返回 frozenset，其余返回 set。
+pub(crate) fn set_result_with_type(
+    instance: &Instance,
+    receiver: NonNull<Header>,
+    items: Vec<NonNull<Header>>,
+) -> NonNull<Header> {
+    let receiver_type = instance.type_of(receiver);
+    let is_frozen = instance
+        .hot_type(HotId::FrozenSet)
+        .is_some_and(|frozen| instance.is_subtype(receiver_type, frozen));
+    if is_frozen {
+        let frozen_type = instance
+            .hot_type(HotId::FrozenSet)
+            .expect("frozenset 在引导期已登记");
+        let object = instance.alloc(SetObject::new(
+            frozen_type,
+            core::cell::RefCell::new(items),
+        ));
+        object.into_raw().cast::<Header>()
+    } else {
+        instance.new_set(items)
+    }
+}
+
+/// 把一个可迭代对象收成临时 set（去重；不可哈希由 `set_insert` 拒绝）；调用方负责 release。
+fn collect_other_set(
+    instance: &Instance,
+    argument: NonNull<Header>,
+    unhashable_type_message: bool,
+) -> Result<NonNull<Header>, ExecError> {
+    let items = collect_iterable_owned(instance, argument)?;
+    let other = instance.new_set(Vec::new());
+    let mut iter = items.into_iter();
+    while let Some(item) = iter.next() {
+        if unhashable_type_message {
+            if let Some((_key_name, bad)) =
+                crate::builtin::dict::unhashable_key_type(instance, item)
+            {
+                instance.release(item);
+                for remaining in iter {
+                    instance.release(remaining);
+                }
+                instance.release(other);
+                return Err(instance.raise_builtin_error(
+                    "TypeError",
+                    &format!("unhashable type: '{bad}'"),
+                ));
+            }
+        }
+        if let Err(error) = set_insert(instance, other, item) {
+            for remaining in iter {
+                instance.release(remaining);
+            }
+            instance.release(other);
+            return Err(error);
+        }
+    }
+    Ok(other)
+}
+
+/// `set.intersection(other, …)`：结果类型与顺序跟随接收者。
 pub(crate) fn set_intersection_native(
     instance: &Instance,
     bound: Option<NonNull<Header>>,
@@ -15,39 +75,37 @@ pub(crate) fn set_intersection_native(
         ));
     }
     let (this, rest) = set_method_receiver(instance, bound, args, "intersection")?;
-    if rest.is_empty() {
-        // 参照：没有实参 ⇒ 一份拷贝 ✓。
-        // **拷贝要自己那份引用**（round 108 真 bug 修 ✗）：`set_items` 给的是**借用**，而 `new_set`
-        // 的契约是**接手一批新引用** ⇒ 先前直接把借用交出去 ✗ ⇒ 新集合里的元素**没有计数** ✓
-        // （`PYAWA_DANGLING=1` 跑 `test_set` 的 `[set-clear] … 已不在活表` 现场：`set.intersection()`
-        // 无参拷贝的元素被原集合先释放 ⇒ 集合收尸时再减一次 ⇒ 悬垂/堆损坏 ✓）。
-        let items: Vec<NonNull<Header>> = instance
-            .set_items(this)
-            .unwrap_or_default()
-            .into_iter()
-            .map(|item| instance.retain(item))
-            .collect();
-        return Ok(instance.new_set(items));
-    }
-    let mut others: Vec<Vec<NonNull<Header>>> = Vec::new();
+    let mut others: Vec<NonNull<Header>> = Vec::new();
     for argument in &rest {
-        others.push(collect_iterable_owned(instance, *argument)?);
-    }
-    let contains = |items: &[NonNull<Header>], wanted: NonNull<Header>| -> Result<bool, ExecError> {
-        for existing in items {
-            if crate::executor::values::values_equal_public(instance, *existing, wanted)? {
-                return Ok(true);
+        match collect_other_set(instance, *argument, true) {
+            Ok(other) => others.push(other),
+            Err(error) => {
+                for other in others {
+                    instance.release(other);
+                }
+                return Err(error);
             }
         }
-        Ok(false)
-    };
+    }
     let mut kept: Vec<NonNull<Header>> = Vec::new();
     for item in instance.set_items(this).unwrap_or_default() {
         let mut in_all = true;
         for other in &others {
-            if !contains(other, item)? {
-                in_all = false;
-                break;
+            match set_contains(instance, *other, item) {
+                Ok(Some(_)) => {}
+                Ok(None) => {
+                    in_all = false;
+                    break;
+                }
+                Err(error) => {
+                    for kept_item in kept {
+                        instance.release(kept_item);
+                    }
+                    for other in others {
+                        instance.release(other);
+                    }
+                    return Err(error);
+                }
             }
         }
         if in_all {
@@ -55,15 +113,13 @@ pub(crate) fn set_intersection_native(
             kept.push(item);
         }
     }
-    for other in &others {
-        for item in other {
-            instance.release(*item);
-        }
+    for other in others {
+        instance.release(other);
     }
-    Ok(instance.new_set(kept))
+    Ok(set_result_with_type(instance, this, kept))
 }
 
-/// `set.difference(other, …)`（round 92）：接收者里不在任何实参里的元素 ✓（顺序按接收者 ✓）。
+/// `set.difference(other, …)`：结果类型与顺序跟随接收者。
 pub(crate) fn set_difference_native(
     instance: &Instance,
     bound: Option<NonNull<Header>>,
@@ -77,25 +133,37 @@ pub(crate) fn set_difference_native(
         ));
     }
     let (this, rest) = set_method_receiver(instance, bound, args, "difference")?;
-    let mut others: Vec<Vec<NonNull<Header>>> = Vec::new();
+    let mut others: Vec<NonNull<Header>> = Vec::new();
     for argument in &rest {
-        others.push(collect_iterable_owned(instance, *argument)?);
-    }
-    let contains = |items: &[NonNull<Header>], wanted: NonNull<Header>| -> Result<bool, ExecError> {
-        for existing in items {
-            if crate::executor::values::values_equal_public(instance, *existing, wanted)? {
-                return Ok(true);
+        match collect_other_set(instance, *argument, false) {
+            Ok(other) => others.push(other),
+            Err(error) => {
+                for other in others {
+                    instance.release(other);
+                }
+                return Err(error);
             }
         }
-        Ok(false)
-    };
+    }
     let mut kept: Vec<NonNull<Header>> = Vec::new();
     for item in instance.set_items(this).unwrap_or_default() {
         let mut in_any = false;
         for other in &others {
-            if contains(other, item)? {
-                in_any = true;
-                break;
+            match set_contains(instance, *other, item) {
+                Ok(Some(_)) => {
+                    in_any = true;
+                    break;
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    for kept_item in kept {
+                        instance.release(kept_item);
+                    }
+                    for other in others {
+                        instance.release(other);
+                    }
+                    return Err(error);
+                }
             }
         }
         if !in_any {
@@ -103,12 +171,205 @@ pub(crate) fn set_difference_native(
             kept.push(item);
         }
     }
-    for other in &others {
-        for item in other {
-            instance.release(*item);
+    for other in others {
+        instance.release(other);
+    }
+    Ok(set_result_with_type(instance, this, kept))
+}
+
+/// `set.symmetric_difference(other)`：结果类型跟随接收者；other 按 set 语义去重。
+pub(crate) fn set_symmetric_difference_native(
+    instance: &Instance,
+    bound: Option<NonNull<Header>>,
+    args: &[NonNull<Header>],
+    kwargs: &[(NonNull<Header>, NonNull<Header>)],
+) -> Result<NonNull<Header>, ExecError> {
+    if !kwargs.is_empty() {
+        return Err(instance.raise_builtin_error(
+            "TypeError",
+            "set.symmetric_difference() takes no keyword arguments",
+        ));
+    }
+    let (this, rest) = set_method_receiver(instance, bound, args, "symmetric_difference")?;
+    if rest.len() != 1 {
+        return Err(instance.raise_builtin_error(
+            "TypeError",
+            &format!(
+                "symmetric_difference() takes exactly one argument ({} given)",
+                rest.len()
+            ),
+        ));
+    }
+    let other = collect_other_set(instance, rest[0], false)?;
+    let mut result: Vec<NonNull<Header>> = Vec::new();
+    for item in instance.set_items(this).unwrap_or_default() {
+        match set_contains(instance, other, item) {
+            Ok(Some(_)) => {}
+            Ok(None) => {
+                instance.retain(item);
+                result.push(item);
+            }
+            Err(error) => {
+                for result_item in result {
+                    instance.release(result_item);
+                }
+                instance.release(other);
+                return Err(error);
+            }
         }
     }
-    Ok(instance.new_set(kept))
+    for item in instance.set_items(other).unwrap_or_default() {
+        match set_contains(instance, this, item) {
+            Ok(Some(_)) => {}
+            Ok(None) => {
+                instance.retain(item);
+                result.push(item);
+            }
+            Err(error) => {
+                for result_item in result {
+                    instance.release(result_item);
+                }
+                instance.release(other);
+                return Err(error);
+            }
+        }
+    }
+    instance.release(other);
+    Ok(set_result_with_type(instance, this, result))
+}
+
+/// `set.difference_update(*others)`。
+pub(crate) fn set_difference_update_native(
+    instance: &Instance,
+    bound: Option<NonNull<Header>>,
+    args: &[NonNull<Header>],
+    kwargs: &[(NonNull<Header>, NonNull<Header>)],
+) -> Result<NonNull<Header>, ExecError> {
+    if !kwargs.is_empty() {
+        return Err(instance.raise_builtin_error(
+            "TypeError",
+            "set.difference_update() takes no keyword arguments",
+        ));
+    }
+    let (this, rest) = set_method_receiver(instance, bound, args, "difference_update")?;
+    for argument in rest {
+        let other = collect_other_set(instance, argument, false)?;
+        for item in instance.set_items(other).unwrap_or_default() {
+            if let Err(error) = remove_if_present(instance, this, item) {
+                instance.release(other);
+                return Err(error);
+            }
+        }
+        instance.release(other);
+    }
+    Ok(instance.retain(instance.singletons().none()))
+}
+
+/// `set.intersection_update(*others)`。
+pub(crate) fn set_intersection_update_native(
+    instance: &Instance,
+    bound: Option<NonNull<Header>>,
+    args: &[NonNull<Header>],
+    kwargs: &[(NonNull<Header>, NonNull<Header>)],
+) -> Result<NonNull<Header>, ExecError> {
+    if !kwargs.is_empty() {
+        return Err(instance.raise_builtin_error(
+            "TypeError",
+            "set.intersection_update() takes no keyword arguments",
+        ));
+    }
+    let (this, rest) = set_method_receiver(instance, bound, args, "intersection_update")?;
+    let mut others: Vec<NonNull<Header>> = Vec::new();
+    for argument in &rest {
+        match collect_other_set(instance, *argument, true) {
+            Ok(other) => others.push(other),
+            Err(error) => {
+                for other in others {
+                    instance.release(other);
+                }
+                return Err(error);
+            }
+        }
+    }
+    for item in instance.set_items(this).unwrap_or_default() {
+        let mut keep = true;
+        for other in &others {
+            match set_contains(instance, *other, item) {
+                Ok(Some(_)) => {}
+                Ok(None) => {
+                    keep = false;
+                    break;
+                }
+                Err(error) => {
+                    for other in others {
+                        instance.release(other);
+                    }
+                    return Err(error);
+                }
+            }
+        }
+        if !keep {
+            if let Err(error) = remove_if_present(instance, this, item) {
+                for other in others {
+                    instance.release(other);
+                }
+                return Err(error);
+            }
+        }
+    }
+    for other in others {
+        instance.release(other);
+    }
+    Ok(instance.retain(instance.singletons().none()))
+}
+
+/// `set.symmetric_difference_update(other)`。
+pub(crate) fn set_symmetric_difference_update_native(
+    instance: &Instance,
+    bound: Option<NonNull<Header>>,
+    args: &[NonNull<Header>],
+    kwargs: &[(NonNull<Header>, NonNull<Header>)],
+) -> Result<NonNull<Header>, ExecError> {
+    if !kwargs.is_empty() {
+        return Err(instance.raise_builtin_error(
+            "TypeError",
+            "set.symmetric_difference_update() takes no keyword arguments",
+        ));
+    }
+    let (this, rest) = set_method_receiver(instance, bound, args, "symmetric_difference_update")?;
+    if rest.len() != 1 {
+        return Err(instance.raise_builtin_error(
+            "TypeError",
+            &format!(
+                "symmetric_difference_update() takes exactly one argument ({} given)",
+                rest.len()
+            ),
+        ));
+    }
+    let other = collect_other_set(instance, rest[0], false)?;
+    for item in instance.set_items(other).unwrap_or_default() {
+        match set_contains(instance, this, item) {
+            Ok(Some(_)) => {
+                if let Err(error) = remove_if_present(instance, this, item) {
+                    instance.release(other);
+                    return Err(error);
+                }
+            }
+            Ok(None) => {
+                let owned = instance.retain(item);
+                if let Err(error) = set_insert(instance, this, owned) {
+                    instance.release(other);
+                    return Err(error);
+                }
+            }
+            Err(error) => {
+                instance.release(other);
+                return Err(error);
+            }
+        }
+    }
+    instance.release(other);
+    Ok(instance.retain(instance.singletons().none()))
 }
 
 /// `set.issubset(other)`（round 92）：接收者的每个元素都在实参里 ✓（实参必须是单个可迭代 ✓）。

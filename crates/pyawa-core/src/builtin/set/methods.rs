@@ -148,6 +148,10 @@ pub unsafe fn set_getattr(
         // `mock.patch` 收尾报 `'set' object has no attribute 'intersection'` ✗。
         "intersection" => set_intersection_native,
         "difference" => set_difference_native,
+        "symmetric_difference" => set_symmetric_difference_native,
+        "difference_update" if is_set => set_difference_update_native,
+        "intersection_update" if is_set => set_intersection_update_native,
+        "symmetric_difference_update" if is_set => set_symmetric_difference_update_native,
         "issubset" => set_issubset_native,
         "isdisjoint" => set_isdisjoint_native,
         _ => return None,
@@ -384,7 +388,7 @@ pub(crate) fn set_copy_native(
         .into_iter()
         .map(|item| instance.retain(item))
         .collect();
-    Ok(instance.new_set(items))
+    Ok(set_result_with_type(instance, set, items))
 }
 
 /// `set.issuperset(other)` ✓（第 722 轮 ✓）：`other` 的**每个元素**都在 `self` 里 ✓
@@ -712,20 +716,7 @@ pub(crate) fn set_union_native(
         }
         instance.release(iterator);
     }
-    // `frozenset.union` 的结果仍是 frozenset ✓（参照实测）；其余给 set ✓。
-    let receiver_type = instance.type_of(this);
-    let result_is_frozen = instance.hot_type(HotId::FrozenSet)
-        .is_some_and(|frozen| instance.is_subtype(receiver_type, frozen));
-    if result_is_frozen {
-        let frozen_type = instance.hot_type(HotId::FrozenSet).expect("frozenset 在引导期已登记");
-        let object = instance.alloc(SetObject::new(
-            frozen_type,
-            core::cell::RefCell::new(accumulated),
-        ));
-        Ok(object.into_raw().cast::<Header>())
-    } else {
-        Ok(instance.new_set(accumulated))
-    }
+    Ok(set_result_with_type(instance, this, accumulated))
 }
 
 /// 取"接收者"与其余实参的集合视图（`intersection`／`difference`／`issubset`／`isdisjoint` 共用）：

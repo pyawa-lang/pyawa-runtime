@@ -27,7 +27,7 @@ pub(crate) fn check_set_element(
 }
 
 /// 删除 `item`；返回它是否原本存在。
-fn remove_if_present(
+pub(crate) fn remove_if_present(
     instance: &Instance,
     set: NonNull<Header>,
     item: NonNull<Header>,
