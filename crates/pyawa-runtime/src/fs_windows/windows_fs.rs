@@ -452,6 +452,7 @@ pub(crate) extern "C" fn fs_open(
             CapStatus::Ok
         }
         Err(error) => {
+            eprintln!("[fs_open] {} failed: {error:?}", path.display());
             // SAFETY: 出参由调用方提供。
             unsafe { *errno_out = errno_of(&error) };
             CapStatus::Machine
@@ -750,6 +751,7 @@ pub(crate) extern "C" fn fs_readlink(
             CapStatus::Ok
         }
         Err(error) => {
+            eprintln!("[fs_readlink] {} failed: {error:?}", path.display());
             // SAFETY: 出参由调用方提供。
             unsafe { *errno_out = errno_of(&error) };
             CapStatus::Machine
