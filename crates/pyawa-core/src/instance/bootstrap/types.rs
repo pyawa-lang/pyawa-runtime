@@ -286,6 +286,7 @@ impl Instance {
             ),
             (int_type, "is_integer", crate::builtin::int::int_is_integer_native as crate::NativeFn),
             (int_type, "as_integer_ratio", crate::builtin::int::int_as_integer_ratio_native as crate::NativeFn),
+            (int_type, "__sizeof__", crate::builtin::int::int_sizeof_native as crate::NativeFn),
             (self.hot_type(HotId::Int).expect("int 已登记"), "__int__", crate::builtin::int::int_index_native as crate::NativeFn), (self.hot_type(HotId::Int).expect("int 已登记"), "__index__", crate::builtin::int::int_index_native as crate::NativeFn),
             // **`float.hex` 描述符**：`test_float` 导入期 `toHex = float.hex`。
             (
@@ -506,6 +507,9 @@ impl Instance {
             self.release(native_header);
             self.set_type_attribute(owner, name, classmethod);
         }
+        // **`int` 的自报布局面**（round 55）：32 位 digit、4 字节 itemsize；小整数保持 40 字节。
+        self.set_type_attribute(int_type, "__basicsize__", self.new_int(36));
+        self.set_type_attribute(int_type, "__itemsize__", self.new_int(4));
         // **不可哈希容器的 `__hash__ = None`**（round 213）：`collections.abc.Hashable` 的
         // `_check_methods` 要求 `C.__dict__["__hash__"] **is None**`（不是"有这个名字" ✓）
         // ⇒ 直接放 **None 单例**作值 ✓（不是 native ✗）。参照里 `list`／`dict`／`set`／`bytearray`
