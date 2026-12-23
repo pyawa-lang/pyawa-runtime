@@ -59,6 +59,8 @@ pub(super) struct WithCleanupPlan {
     pub(super) body_end: usize,
     /// 每一层退出调用的标签（`index > 0` 时清理块跳过三连、`JUMP_BACKWARD_NO_INTERRUPT` 跳回它）。
     pub(super) exit_labels: Vec<usize>,
+    /// 每一层**正常**退出调用的字节区间（内层调用抛错时转给外层清理块）。
+    pub(super) exit_call_ranges: Vec<(usize, usize)>,
     /// 清理块出口要**重放**的余部（`emit_rest_and_tail`）。
     pub(super) rest: Vec<Statement>,
     /// **余部里含 `with`／`try` 时的"余部副本起点"标签**（task-32 ✓）：连续 `with` 的清理块

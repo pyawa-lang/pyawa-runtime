@@ -48,6 +48,7 @@ pub use builtin_objects::weakref_dunder_new;
 /// **Unicode 大小写映射**（`tools/gen_unicode.py` 生成；`P3-42` round 44）。
 pub mod unicode_case;
 pub mod unicode_printable;
+pub mod unicode_decimal;
 pub use builtin_objects::{
     weakref_hash_state, weakref_key_hash_state, weakref_state, weakref_store_hash,
     weakref_store_key_hash, weakref_target,
