@@ -116,12 +116,19 @@ pub unsafe fn set_getattr(
     name: &str,
     instance: &Instance,
 ) -> Option<NonNull<Header>> {
+    // SAFETY: ptr 由槽位契约保证是本类型的存活对象。
+    let owner = unsafe { NonNull::new_unchecked(ptr) };
+    let owner_type = instance.type_of(owner);
+    let is_set = instance.hot_type(HotId::Set).is_some_and(|set_type| {
+        owner_type == set_type || instance.is_subtype(owner_type, set_type)
+    });
     let handler: NativeFn = match name {
-        "add" => set_add_native,
+        "add" if is_set => set_add_native,
         "__contains__" => container_contains_native,
-        "discard" => set_discard_native,
-        "pop" => set_pop_native,
-        "update" => set_update_native,
+        "discard" if is_set => set_discard_native,
+        "remove" if is_set => set_remove_native,
+        "pop" if is_set => set_pop_native,
+        "update" if is_set => set_update_native,
         "copy" => set_copy_native,
         // **`issuperset`**（第 722 轮 ✓）：`Lib/ipaddress.py:1776` 的
         // `cls._HEX_DIGITS.issuperset(hextet_str)` 在**导入期**就调它 ✗ ⇒
@@ -134,7 +141,7 @@ pub unsafe fn set_getattr(
         // **`clear`**（round 164 真 bug 修 ✗）：`Lib/_weakrefset.py:48` 的 `clear` 是 `self.data.clear()`
         // ⇒ 本层 `set` 缺 `clear` ⇒ `weakref.WeakSet().clear()` 报 `'set' object has no attribute 'clear'` ✗
         // （`threading._dangling.clear()` 也走它 ✓）。先前是**方法面缺口**，不是语义问题 ✓。
-        "clear" => set_clear_method_native,
+        "clear" if is_set => set_clear_method_native,
         "union" => set_union_native,
         // **`intersection`／`issubset`／`isdisjoint`／`difference`**（round 92）：`unittest.mock`
         // 的 `_mock_set_magics` 用 `set.intersection` ✗ ⇒ 官方 `test__colorize` 的
@@ -145,8 +152,6 @@ pub unsafe fn set_getattr(
         "isdisjoint" => set_isdisjoint_native,
         _ => return None,
     };
-    // SAFETY: ptr 由槽位契约保证是本类型的存活对象。
-    let owner = unsafe { NonNull::new_unchecked(ptr) };
     let method_type = instance.hot_type(HotId::BuiltinFunctionOrMethod)
         .expect("引导期已登记");
     let native = instance.alloc(BuiltinFunctionObject::new(
@@ -268,39 +273,6 @@ pub(crate) fn set_add_native(
     // **哈希索引插入**（round 70）：`set_insert` 自己查重 ✓（转移语义 ⇒ 先 retain ✓）。
     let owned = instance.retain(*item);
     set_insert(instance, set, owned)?;
-    Ok(instance.retain(instance.singletons().none()))
-}
-
-pub(crate) fn set_discard_native(
-    instance: &Instance,
-    bound: Option<NonNull<Header>>,
-    args: &[NonNull<Header>],
-    _kwargs: &[(NonNull<Header>, NonNull<Header>)],
-) -> Result<NonNull<Header>, crate::ExecError> {
-    let set = bound_set(instance, bound)?;
-    let Some(item) = args.first() else {
-        return Err(instance.raise_builtin_error(
-            "TypeError",
-            "discard() takes exactly one argument (0 given)",
-        ));
-    };
-    if let Some(existing) = set_contains(instance, set, *item)? {
-        // SAFETY: 上面刚确认是本实例的 set。
-        let object = unsafe { &*set.as_ptr().cast::<SetObject>() };
-        // **指针索引删除**（round 88）：只摘那一个指针 ✓（下标不参与 ✓）；可哈希时 O(桶长) ✓。
-        let removed = match crate::executor::values::key_hash(instance, existing) {
-            Some(hash) => object.remove_ptr(existing, hash),
-            // 不可哈希（线性兜底命中的）⇒ 只能按指针线性找 ✓。
-            None => {
-                let position = object.position_of(|candidate| candidate == existing);
-                position.and_then(|position| object.remove_at(position))
-            }
-        };
-        if let Some(removed) = removed {
-            // 被移除的那份引用由本对象持有 ⇒ 归还引擎 ✓
-            unsafe { instance.release_object(removed.as_ptr()) };
-        }
-    }
     Ok(instance.retain(instance.singletons().none()))
 }
 

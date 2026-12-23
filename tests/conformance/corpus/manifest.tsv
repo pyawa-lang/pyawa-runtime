@@ -486,3 +486,6 @@ int_from_bytes_surface.py	python	a,b,c,d,e,f,g,h,i,j	-	-
 int_sizeof_division_surface.py	python	a,b,c,d,e,f	-	-
 int_input_surface.py	python	a,b,c,d,e,f,g	-	-
 with_multi_exception.py	python	a,b,c,d,e,f	-	-
+target_keyword_syntax.py	python	a,b,c,d,e,f,g,h	-	-
+int_protocol_warning.py	python	a,b,c,d,e,f,g,h	-	-
+set_remove_surface.py	python	a,b,c,d,e,f,g,h,i	-	-

@@ -20,3 +20,5 @@ pub(crate) use methods::*;
 pub use methods::{SET_TYPE_DIR_NAMES, FROZENSET_TYPE_DIR_NAMES, set_getattr, set_new, set_repr};
 mod operations;
 pub(crate) use operations::*;
+mod remove;
+pub(crate) use remove::*;
