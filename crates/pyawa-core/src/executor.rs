@@ -26,6 +26,7 @@ pub mod subscript;
 pub mod call;
 pub mod arithmetic;
 mod arithmetic_big;
+mod frozenset_hash;
 pub mod attribute;
 pub mod import;
 pub mod message;

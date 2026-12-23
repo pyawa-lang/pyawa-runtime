@@ -198,7 +198,7 @@ pub(crate) fn set_contains(
         Ok(Some(hash)) => {
             object.ensure_index(|candidate| crate::executor::values::key_hash(instance, candidate));
             for existing in object.candidates(hash) {
-                if crate::executor::values::values_equal_public(instance, existing, item)? {
+                if set_elements_equal(instance, existing, item)? {
                     return Ok(Some(existing));
                 }
             }
@@ -209,9 +209,7 @@ pub(crate) fn set_contains(
     }
     check_set_element(instance, item, true)?;
     Ok(object
-        .position_of_checked(|candidate| {
-            crate::executor::values::values_equal_public(instance, candidate, item)
-        })?
+        .position_of_checked(|candidate| set_elements_equal(instance, candidate, item))?
         .and_then(|position| object.item(position)))
 }
 
@@ -227,12 +225,7 @@ pub(crate) fn set_insert(
     // SAFETY: 调用方保证 set 是本实例的 `set`。
     let object = unsafe { &*set.as_ptr().cast::<SetObject>() };
     let same = |candidate: NonNull<Header>| -> Result<bool, crate::ExecError> {
-        if crate::executor::protocol::has_custom_eq(instance, candidate)
-            || crate::executor::protocol::has_custom_eq(instance, item)
-        {
-            return crate::executor::protocol::equality_public(instance, candidate, item);
-        }
-        crate::executor::values::values_equal_public(instance, candidate, item)
+        set_elements_equal(instance, candidate, item)
     };
     match crate::executor::values::key_hash_checked(instance, item) {
         Ok(Some(hash)) => {
@@ -383,6 +376,12 @@ pub(crate) fn set_copy_native(
     _kwargs: &[(NonNull<Header>, NonNull<Header>)],
 ) -> Result<NonNull<Header>, crate::ExecError> {
     let set = bound_set(instance, bound)?;
+    if instance
+        .hot_type(HotId::FrozenSet)
+        .is_some_and(|frozen| instance.type_of(set) == frozen)
+    {
+        return Ok(instance.retain(set));
+    }
     // `set_items` 是**借用** ✓ ⇒ 每项先还一份交给新集合 ✓
     let items: Vec<NonNull<Header>> = instance
         .set_items(set)
@@ -469,6 +468,9 @@ pub unsafe fn set_new(
     args: &[NonNull<Header>],
     instance: &Instance,
 ) -> Result<NonNull<Header>, crate::ExecError> {
+    if let Some(result) = set_new_precheck(instance, class, args)? {
+        return Ok(result);
+    }
     let empty = instance
         .alloc(SetObject::new(class, core::cell::RefCell::new(Vec::new())))
         .into_raw()
