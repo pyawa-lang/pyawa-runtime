@@ -69,14 +69,17 @@ pub(crate) fn attribute_lookup_specials(
                 // set 的 `__init__` 在 `set_getattr` 槽（round 63）；strict set 子类这里会先
                 // 命中 `object.__init__` ⇒ 放它落到槽；子类自定义 `__init__`（owner != object）
                 // 仍按快路走。
-                let set_init_uses_getattr = name == "__init__"
+                let set_family_getattr = matches!(name, "__init__" | "__reduce__" | "__reduce_ex__")
                     && instance
                         .hot_type(HotId::Object)
                         .is_some_and(|object| owner == object)
-                    && instance
+                    && (instance
                         .hot_type(HotId::Set)
-                        .is_some_and(|set_type| instance.is_subtype(object_type, set_type));
-                if !set_init_uses_getattr && (owner == object_type || owner != base) {
+                        .is_some_and(|set_type| instance.is_subtype(object_type, set_type))
+                        || instance
+                            .hot_type(HotId::FrozenSet)
+                            .is_some_and(|frozen_set| instance.is_subtype(object_type, frozen_set)));
+                if !set_family_getattr && (owner == object_type || owner != base) {
                     let value_type = unsafe { value.as_ref() }.ty();
                     let callable_like = Some(value_type) == instance.hot_type(HotId::Function)
                         || Some(value_type) == instance.hot_type(HotId::BuiltinFunctionOrMethod);
