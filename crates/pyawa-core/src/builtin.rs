@@ -18,6 +18,7 @@ pub(crate) mod namespace;
 pub(crate) mod object;
 pub(crate) mod object_exception;
 pub(crate) mod object_getstate;
+pub(crate) mod object_reduce;
 pub mod context;
 pub(crate) mod generator;
 pub(crate) mod set;

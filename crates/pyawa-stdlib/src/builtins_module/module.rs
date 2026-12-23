@@ -336,15 +336,15 @@ pub fn build(instance: &Instance) -> NonNull<Header> {
         }
     }
 
-    // set/frozenset 的类型级 `copy`：`copy.copy(set)` 走 `_copy_builtin_containers` 的
-    // `cls.copy(x)`；实例面仍由 `set_getattr` 槽处理。
-    for name in ["set", "frozenset"] {
+    // set/frozenset/bytearray 的类型级 `copy`：`copy.copy` 的 `cls.copy(x)` 路径；
+    // 实例面仍由各类型的 getattr 槽处理。
+    for (name, handler) in [
+        ("set", pyawa_core::set_copy_type_native as pyawa_core::NativeFn),
+        ("frozenset", pyawa_core::set_copy_type_native as pyawa_core::NativeFn),
+        ("bytearray", pyawa_core::bytearray_copy_native as pyawa_core::NativeFn),
+    ] {
         if let Some(ty) = instance.type_named(name) {
-            let method = make_native(
-                instance,
-                "copy",
-                pyawa_core::set_copy_type_native as pyawa_core::NativeFn,
-            );
+            let method = make_native(instance, "copy", handler);
             instance.set_type_attribute(ty, "copy", method);
         }
     }
