@@ -729,6 +729,13 @@ pub(crate) extern "C" fn fs_readlink(
             return CapStatus::Machine;
         }
     };
+    // 设备不是符号链接；返回 EINVAL 让路径解析把它当普通段（Windows `read_link` 对
+    // `NUL` 会报访问拒绝，导致 `open(os.devnull)` 在解析阶段就失败）。
+    if is_windows_device_name(&path) {
+        // SAFETY: 出参由调用方提供。
+        unsafe { *errno_out = fallback_errno("EINVAL") };
+        return CapStatus::Machine;
+    }
     match std::fs::read_link(&path) {
         Ok(target) => {
             let bytes = guest_name_of_host(&target);
